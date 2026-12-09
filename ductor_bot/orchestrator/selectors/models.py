@@ -39,5 +39,6 @@ class ModelBrowserState:
     provider: str
     query: str = ""
     page: int = 0
+    underlying: str = ""
     awaiting_query: bool = False
     updated_at: float = 0.0

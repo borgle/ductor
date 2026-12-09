@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.cli.auth import AuthStatus, check_all_auth
 from ductor_bot.cli.codex_utils import split_codex_model_id
+from ductor_bot.cli.pi_utils import split_pi_model_id
 from ductor_bot.config import (
     ANTIGRAVITY_MODELS_ORDERED,
     CLAUDE_MODELS_ORDERED,
@@ -205,6 +206,7 @@ class _ModelEntry:
     model_id: str
     label: str
     description: str = ""
+    underlying: str = ""
 
 
 def _button_label(model_id: str) -> str:
@@ -247,26 +249,36 @@ def _model_entries(  # noqa: PLR0911
     if provider == "grok":
         return [_ModelEntry(model_id=m, label=m) for m in get_grok_models_ordered()]
     if provider == "pi":
-        return [
-            _ModelEntry(model_id=m, label=m.removeprefix(PI_MODEL_PREFIX))
-            for m in get_pi_models_ordered()
-        ]
+        pi_entries: list[_ModelEntry] = []
+        for model_id in get_pi_models_ordered():
+            parts = split_pi_model_id(model_id)
+            if parts is None:
+                label = model_id.removeprefix(PI_MODEL_PREFIX)
+                pi_entries.append(_ModelEntry(model_id=model_id, label=label))
+            else:
+                provider_name, model_name = parts
+                pi_entries.append(
+                    _ModelEntry(
+                        model_id=model_id,
+                        label=model_name,
+                        underlying=provider_name,
+                    )
+                )
+        return pi_entries
     if provider == "codex":
         models = codex_cache.models if codex_cache else []
-        entries: list[_ModelEntry] = []
+        codex_entries: list[_ModelEntry] = []
         for model in models:
-            label = model.display_name or model.id
             parts = split_codex_model_id(model.id)
-            if parts is not None:
-                label = f"{parts[0]}/{label}"
-            entries.append(
+            codex_entries.append(
                 _ModelEntry(
                     model_id=model.id,
-                    label=label,
+                    label=model.display_name or model.id,
                     description=model.description,
+                    underlying=parts[0] if parts is not None else "",
                 )
             )
-        return entries
+        return codex_entries
     return []
 
 
@@ -279,10 +291,27 @@ def _filter_entries(entries: list[_ModelEntry], query: str) -> list[_ModelEntry]
         entry
         for entry in entries
         if all(
-            token in f"{entry.model_id} {entry.label} {entry.description}".casefold()
+            token
+            in f"{entry.underlying} {entry.model_id} {entry.label} {entry.description}".casefold()
             for token in tokens
         )
     ]
+
+
+def _underlying_groups(entries: list[_ModelEntry]) -> list[tuple[str, int]]:
+    """Return ``(underlying_provider, model_count)`` in catalog order."""
+    counts: dict[str, int] = {}
+    for entry in entries:
+        if not entry.underlying:
+            continue
+        counts[entry.underlying] = counts.get(entry.underlying, 0) + 1
+    return list(counts.items())
+
+
+def _entry_label(entry: _ModelEntry, *, prefix_underlying: bool) -> str:
+    if prefix_underlying and entry.underlying:
+        return f"{entry.underlying}/{entry.label}"
+    return entry.label
 
 
 def _safe_query(query: str) -> str:
@@ -306,8 +335,11 @@ def _browser_text(  # noqa: PLR0913
     total: int,
     page: int,
     pages: int,
+    underlying: str = "",
 ) -> str:
     lines = [header, "", _select_prompt(provider)]
+    if underlying:
+        lines.append(t("model.underlying_line", underlying=underlying))
     if pages > 1:
         lines.append(t("model.page_indicator", page=page + 1, total=pages))
     if query:
@@ -325,18 +357,21 @@ def _no_models_text(header: str, provider: str, query: str) -> str:
     return f"{header}\n\n{t('model.no_models', provider=provider.upper())}"
 
 
-def _browser_rows(
+def _browser_rows(  # noqa: PLR0913
     provider: str,
     entries: list[_ModelEntry],
     *,
     page: int,
     pages: int,
     query: str,
+    underlying: str = "",
+    prefix_underlying: bool = False,
+    back_callback: str = "ms:b:root",
 ) -> list[list[Button]]:
     rows = _rows_of(
         [
             Button(
-                text=_fit_button_label(entry.label),
+                text=_fit_button_label(_entry_label(entry, prefix_underlying=prefix_underlying)),
                 callback_data=f"ms:m:{entry.model_id}",
             )
             for entry in entries
@@ -354,9 +389,10 @@ def _browser_rows(
 
     actions: list[Button] = []
     if query:
-        actions.append(Button(text=t("model.btn_clear"), callback_data=f"ms:p:{provider}"))
+        clear_callback = f"ms:v:{provider}:{underlying}" if underlying else f"ms:p:{provider}"
+        actions.append(Button(text=t("model.btn_clear"), callback_data=clear_callback))
     actions.append(Button(text=t("model.btn_search"), callback_data=f"ms:s:{provider}"))
-    actions.append(Button(text=t("model.btn_back"), callback_data="ms:b:root"))
+    actions.append(Button(text=t("model.btn_back"), callback_data=back_callback))
     rows.append(actions)
     return rows
 
@@ -368,12 +404,14 @@ def _store_browser_state(  # noqa: PLR0913
     provider: str,
     query: str,
     page: int,
+    underlying: str = "",
     awaiting_query: bool = False,
 ) -> None:
     orch._model_browser[key] = ModelBrowserState(
         provider=provider,
         query=query,
         page=page,
+        underlying=underlying,
         awaiting_query=awaiting_query,
         updated_at=time.monotonic(),
     )
@@ -411,9 +449,15 @@ async def consume_model_search(
         return None
     if query.casefold() in {"cancel", "abort"}:
         clear_awaiting_model_search(orch, key)
-        return await _show_models(orch, key, state.provider)
+        return await _show_models(orch, key, state.provider, underlying=state.underlying)
 
-    return await _show_models(orch, key, state.provider, query=query)
+    return await _show_models(
+        orch,
+        key,
+        state.provider,
+        query=query,
+        underlying=state.underlying,
+    )
 
 
 async def show_provider_models(
@@ -425,10 +469,12 @@ async def show_provider_models(
     page: int = 0,
 ) -> SelectorResponse:
     """Public entry point for ``/model <provider> [keyword]``."""
+    if not query and page == 0:
+        return await _open_backend(orch, key, provider)
     return await _show_models(orch, key, provider, query=query, page=page)
 
 
-async def _show_models(
+async def _open_backend(
     orch: Orchestrator,
     key: SessionKey,
     provider: str,
@@ -436,23 +482,93 @@ async def _show_models(
     query: str = "",
     page: int = 0,
 ) -> SelectorResponse:
+    """Open a backend, inserting an underlying-provider step when needed."""
+    if query or page:
+        return await _show_models(orch, key, provider, query=query, page=page)
+
+    entries = _model_entries(provider, _codex_cache(orch))
+    groups = _underlying_groups(entries)
+    if len(groups) > 1:
+        return await _underlying_step(orch, key, provider, entries=entries, groups=groups)
+    return await _show_models(orch, key, provider)
+
+
+async def _underlying_step(
+    orch: Orchestrator,
+    key: SessionKey,
+    provider: str,
+    *,
+    entries: list[_ModelEntry] | None = None,
+    groups: list[tuple[str, int]] | None = None,
+) -> SelectorResponse:
+    """Let the user pick the underlying provider for a multi-provider backend."""
+    if entries is None:
+        entries = _model_entries(provider, _codex_cache(orch))
+    if groups is None:
+        groups = _underlying_groups(entries)
+    if len(groups) <= 1:
+        return await _show_models(orch, key, provider)
+
+    _store_browser_state(orch, key, provider=provider, query="", page=0)
+
+    buttons = [
+        Button(
+            text=_fit_button_label(f"{name} ({count})"),
+            callback_data=f"ms:v:{provider}:{name}",
+        )
+        for name, count in groups
+    ]
+    rows = _rows_of(buttons)
+    rows.append([Button(text=t("model.btn_all_models"), callback_data=f"ms:a:{provider}")])
+    rows.append(
+        [
+            Button(text=t("model.btn_search"), callback_data=f"ms:s:{provider}"),
+            Button(text=t("model.btn_back"), callback_data="ms:b:root"),
+        ]
+    )
+
+    header = await _status_line(orch, key)
+    text = f"{header}\n\n{t('model.pick_underlying', provider=provider.upper())}"
+    return SelectorResponse(text=text, buttons=ButtonGrid(rows=rows))
+
+
+async def _show_models(  # noqa: PLR0913
+    orch: Orchestrator,
+    key: SessionKey,
+    provider: str,
+    *,
+    query: str = "",
+    page: int = 0,
+    underlying: str = "",
+) -> SelectorResponse:
     """Render one page of a provider's (optionally filtered) model catalog."""
-    entries = _filter_entries(_model_entries(provider, _codex_cache(orch)), query)
+    all_entries = _model_entries(provider, _codex_cache(orch))
+    groups = _underlying_groups(all_entries)
+    entries = all_entries
+    if underlying:
+        entries = [entry for entry in entries if entry.underlying == underlying]
+    entries = _filter_entries(entries, query)
+    prefix_underlying = len({entry.underlying for entry in entries if entry.underlying}) > 1
+    back_callback = f"ms:u:{provider}" if underlying or len(groups) > 1 else "ms:b:root"
+
     size = _page_size(key)
     pages = _page_count(len(entries), size)
     page = max(0, min(page, pages - 1))
-    _store_browser_state(orch, key, provider=provider, query=query, page=page)
+    _store_browser_state(
+        orch,
+        key,
+        provider=provider,
+        query=query,
+        page=page,
+        underlying=underlying,
+    )
 
     header = await _status_line(orch, key)
     if not entries:
-        rows = [
-            [Button(text=t("model.btn_back"), callback_data="ms:b:root")],
-        ]
+        rows = [[Button(text=t("model.btn_back"), callback_data=back_callback)]]
         if query:
-            rows.insert(
-                0,
-                [Button(text=t("model.btn_clear"), callback_data=f"ms:p:{provider}")],
-            )
+            clear_callback = f"ms:v:{provider}:{underlying}" if underlying else f"ms:p:{provider}"
+            rows.insert(0, [Button(text=t("model.btn_clear"), callback_data=clear_callback)])
         return SelectorResponse(
             text=_no_models_text(header, provider, query),
             buttons=ButtonGrid(rows=rows),
@@ -465,6 +581,9 @@ async def _show_models(
         page=page,
         pages=pages,
         query=query,
+        underlying=underlying,
+        prefix_underlying=prefix_underlying,
+        back_callback=back_callback,
     )
     text = _browser_text(
         header,
@@ -473,24 +592,31 @@ async def _show_models(
         total=len(entries),
         page=page,
         pages=pages,
+        underlying=underlying,
     )
     return SelectorResponse(text=text, buttons=ButtonGrid(rows=rows))
 
 
 async def _search_prompt(orch: Orchestrator, key: SessionKey, provider: str) -> SelectorResponse:
     """Ask for a filter keyword and arm the next plain message as the query."""
+    state = orch._model_browser.get(key)
+    underlying = state.underlying if state is not None and state.provider == provider else ""
     _store_browser_state(
         orch,
         key,
         provider=provider,
         query="",
         page=0,
+        underlying=underlying,
         awaiting_query=True,
     )
     header = await _status_line(orch, key)
+    lines = [header, "", t("model.search_prompt", provider=provider.upper())]
+    if underlying:
+        lines.append(t("model.underlying_line", underlying=underlying))
     keyboard = ButtonGrid(rows=[[Button(text=t("model.btn_cancel"), callback_data="ms:c")]])
     return SelectorResponse(
-        text=f"{header}\n\n{t('model.search_prompt', provider=provider.upper())}",
+        text="\n".join(lines),
         buttons=keyboard,
     )
 
@@ -525,7 +651,7 @@ async def model_selector_start(
         )
 
     if len(authed) == 1:
-        return await _show_models(orch, key, authed[0])
+        return await _open_backend(orch, key, authed[0])
 
     buttons: list[Button] = []
     if "claude" in authed:
@@ -603,7 +729,22 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
         if payload not in PROVIDERS:
             return await model_selector_start(orch, key)
         page = int(extra) if extra.isdigit() else 0
-        return await _show_models(orch, key, payload, page=page)
+        return await _open_backend(orch, key, payload, page=page)
+
+    if action == "u":
+        if payload not in PROVIDERS:
+            return await model_selector_start(orch, key)
+        return await _underlying_step(orch, key, payload)
+
+    if action == "v":
+        if payload not in PROVIDERS:
+            return await model_selector_start(orch, key)
+        return await _show_models(orch, key, payload, underlying=extra)
+
+    if action == "a":
+        if payload not in PROVIDERS:
+            return await model_selector_start(orch, key)
+        return await _show_models(orch, key, payload)
 
     if action == "g":
         # Page navigation preserves the active filter.
@@ -611,7 +752,14 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
         if state is None:
             return await model_selector_start(orch, key)
         page = int(payload) if payload.isdigit() else 0
-        return await _show_models(orch, key, state.provider, query=state.query, page=page)
+        return await _show_models(
+            orch,
+            key,
+            state.provider,
+            query=state.query,
+            page=page,
+            underlying=state.underlying,
+        )
 
     if action == "s":
         state = orch._model_browser.get(key)
@@ -638,8 +786,15 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
             return await model_selector_start(orch, key)
         state = orch._model_browser.get(key)
         if state is not None and state.provider == payload:
-            return await _show_models(orch, key, payload, query=state.query, page=state.page)
-        return await _show_models(orch, key, payload)
+            return await _show_models(
+                orch,
+                key,
+                payload,
+                query=state.query,
+                page=state.page,
+                underlying=state.underlying,
+            )
+        return await _open_backend(orch, key, payload)
 
     logger.warning("Unknown model selector callback: %s", data)
     return SelectorResponse(text=t("model.unknown_action"))

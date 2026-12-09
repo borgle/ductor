@@ -119,9 +119,10 @@ Modules:
 Model picker flow:
 
 1. `/model` lists authenticated providers.
-2. Choosing a provider opens its model catalog with `Prev`/`Next` pagination (8 per page on Telegram, 5 on Matrix to stay within reaction-button limits).
-3. `Search` arms the next plain message as a case-insensitive filter over model IDs, display names, and descriptions. `/model <provider> <keyword>` performs the same filter directly, and `Clear filter` restores the full list.
-4. Choosing a model keeps the existing reasoning-effort step and session-switch semantics.
+2. For multi-provider backends (currently Codex and Pi), a provider step first appears: choose the underlying provider (`opencode`, `deepseek`, …) or `All models`.
+3. The model catalog then uses `Prev`/`Next` pagination (8 per page on Telegram, 5 on Matrix to stay within reaction-button limits). Labels omit the underlying provider when the list is already scoped to it.
+4. `Search` arms the next plain message as a case-insensitive filter over model IDs, display names, and descriptions. When opened from a scoped list, search stays within that underlying provider. `/model <provider> <keyword>` performs the same filter directly, and `Clear filter` restores the full list.
+5. Choosing a model keeps the existing reasoning-effort step and session-switch semantics.
 
 Important model-selector behavior:
 

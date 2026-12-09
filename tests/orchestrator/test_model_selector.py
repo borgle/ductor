@@ -279,14 +279,25 @@ async def test_codex_browser_labels_underlying_provider(orch: Orchestrator) -> N
         ),
     ]
     with _with_codex_cache(orch, models=models):
-        resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:codex")
+        step = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:codex")
+        resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:v:codex:opencode")
+        all_resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:a:codex")
+
+    assert step.buttons is not None
+    step_labels = [btn.text for row in step.buttons.rows for btn in row]
+    assert "opencode (1)" in step_labels
+    assert "deepseek (1)" in step_labels
+    assert "All models" in step_labels
 
     assert resp.buttons is not None
     labels = [btn.text for row in resp.buttons.rows for btn in row]
     callbacks = [btn.callback_data for row in resp.buttons.rows for btn in row]
-    assert "opencode/DeepSeek V4.1 Flash" in labels
-    assert "deepseek/DeepSeek-V4.1-Flash" in labels
+    assert "DeepSeek V4.1 Flash" in labels
     assert "ms:m:codex/opencode/deepseek-v4.1-flash" in callbacks
+
+    assert all_resp.buttons is not None
+    all_labels = [btn.text for row in all_resp.buttons.rows for btn in row]
+    assert "opencode/DeepSeek V4.1 Flash" in all_labels
 
 
 async def test_callback_provider_codex_fallback(orch: Orchestrator) -> None:
@@ -325,14 +336,21 @@ async def test_callback_provider_pi_lists_catalog_models(orch: Orchestrator) -> 
             "pi/openrouter/google/gemini-flash-image",
         )
     )
-    resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:pi")
+    step = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:pi")
+    assert step.buttons is not None
+    step_labels = [btn.text for row in step.buttons.rows for btn in row]
+    assert "opencode-go (2)" in step_labels
+    assert "openrouter (1)" in step_labels
+    assert "All models" in step_labels
 
+    resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:v:pi:opencode-go")
     assert "Select Pi model" in resp.text
+    assert "Provider: `opencode-go`" in resp.text
     assert resp.buttons is not None
     labels = [btn.text for row in resp.buttons.rows for btn in row]
     callbacks = [btn.callback_data for row in resp.buttons.rows for btn in row]
-    assert "opencode-go/deepseek-v4.1-flash" in labels
-    assert "openrouter/google/gemini-flash-image" in labels
+    assert "deepseek-v4.1-flash" in labels
+    assert "claude-haiku-5-5" in labels
     assert "ms:m:pi/opencode-go/deepseek-v4.1-flash" in callbacks
 
 
@@ -346,8 +364,8 @@ async def test_pi_browser_filters_and_shows_effort_step(orch: Orchestrator) -> N
     filtered = await show_provider_models(orch, SessionKey(chat_id=1), "pi", query="deepseek")
     assert filtered.buttons is not None
     labels = [btn.text for row in filtered.buttons.rows for btn in row]
-    assert "opencode-go/deepseek-v4.1-flash" in labels
-    assert "opencode-go/claude-haiku-5-5" not in labels
+    assert "deepseek-v4.1-flash" in labels
+    assert "claude-haiku-5-5" not in labels
 
     effort = await handle_model_callback(
         orch,
@@ -357,6 +375,56 @@ async def test_pi_browser_filters_and_shows_effort_step(orch: Orchestrator) -> N
     assert "Thinking level" in effort.text
     effort_labels = [btn.text for row in effort.buttons.rows for btn in row]
     assert "Max" in effort_labels
+
+
+async def test_underlying_provider_pagination_and_back(orch: Orchestrator) -> None:
+    pi_models = [f"pi/opencode-go/model-{index}" for index in range(10)]
+    pi_models.append("pi/deepseek/deepseek-flash")
+    set_pi_models(pi_models)
+    key = SessionKey(chat_id=1)
+
+    first = await handle_model_callback(orch, key, "ms:v:pi:opencode-go")
+    assert first.buttons is not None
+    assert "Page 1/2" in first.text
+    assert "Provider: `opencode-go`" in first.text
+    labels = [btn.text for row in first.buttons.rows for btn in row]
+    callbacks = [btn.callback_data for row in first.buttons.rows for btn in row]
+    assert "model-0" in labels
+    assert "ms:u:pi" in callbacks
+
+    second = await handle_model_callback(orch, key, "ms:g:1")
+    assert second.buttons is not None
+    assert "Page 2/2" in second.text
+    assert "Provider: `opencode-go`" in second.text
+    second_labels = [btn.text for row in second.buttons.rows for btn in row]
+    assert "model-9" in second_labels
+
+    chooser = await handle_model_callback(orch, key, "ms:u:pi")
+    assert chooser.buttons is not None
+    chooser_labels = [btn.text for row in chooser.buttons.rows for btn in row]
+    assert "opencode-go (10)" in chooser_labels
+    assert "deepseek (1)" in chooser_labels
+
+
+async def test_search_from_underlying_provider_stays_scoped(orch: Orchestrator) -> None:
+    set_pi_models(
+        (
+            "pi/opencode-go/deepseek-v4.1-flash",
+            "pi/opencode-go/glm-5.3",
+            "pi/deepseek/deepseek-flash",
+        )
+    )
+    key = SessionKey(chat_id=1)
+    await handle_model_callback(orch, key, "ms:v:pi:opencode-go")
+    prompt = await handle_model_callback(orch, key, "ms:s:pi")
+    assert "Provider: `opencode-go`" in prompt.text
+
+    result = await orch.handle_message(key, "deepseek")
+    assert result.buttons is not None
+    labels = [btn.text for row in result.buttons.rows for btn in row]
+    assert "deepseek-v4.1-flash" in labels
+    assert "glm-5.3" not in labels
+    assert "deepseek-flash" not in labels
 
 
 async def test_pi_is_not_offered_when_unauthenticated(orch: Orchestrator) -> None:
