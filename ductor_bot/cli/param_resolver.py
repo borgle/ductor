@@ -14,15 +14,14 @@ if TYPE_CHECKING:
 from ductor_bot.config import (
     _GEMINI_ALIASES,
     CLAUDE_MODELS,
-    CLAUDE_SUPPORTED_EFFORTS,
     GROK_MODELS,
-    GROK_SUPPORTED_EFFORTS,
-    PI_SUPPORTED_EFFORTS,
+    STATIC_EFFORTS,
     get_gemini_models,
-    get_pi_models,
 )
 
-_TASK_PROVIDERS: frozenset[str] = frozenset({"claude", "codex", "gemini", "grok", "pi"})
+_TASK_PROVIDERS: frozenset[str] = frozenset(
+    {"claude", "codex", "gemini", "grok", "opencode", "omp", "antigravity", "pi"}
+)
 
 
 def _looks_like_gemini_model(model: str) -> bool:
@@ -74,6 +73,7 @@ class TaskExecutionConfig:
     permission_mode: str
     working_dir: str
     file_access: str
+    claude_account_dir: str | None = None
 
 
 def _static_effort(
@@ -113,17 +113,13 @@ def _resolve_reasoning_effort(
         return ""
 
     explicit = overrides.reasoning_effort is not None
-    if provider == "claude":
+    if provider in STATIC_EFFORTS:
         return _static_effort(
-            requested_effort, CLAUDE_SUPPORTED_EFFORTS, "Claude", model, explicit=explicit
-        )
-    if provider == "grok":
-        return _static_effort(
-            requested_effort, GROK_SUPPORTED_EFFORTS, "Grok", model, explicit=explicit
-        )
-    if provider == "pi":
-        return _static_effort(
-            requested_effort, PI_SUPPORTED_EFFORTS, "Pi", model, explicit=explicit
+            requested_effort,
+            STATIC_EFFORTS[provider],
+            "Oh My Pi" if provider == "omp" else provider.capitalize(),
+            model,
+            explicit=explicit,
         )
 
     if provider == "codex" and codex_cache:
@@ -176,43 +172,33 @@ def resolve_cli_config(
     # 1. Resolve provider
     provider = overrides.provider or base_config.provider
     _validate_task_provider(provider)
+    if provider == "antigravity" and base_config.docker.enabled:
+        raise DuctorError("Antigravity automation requires a host installation")
 
     # 2. Resolve model
     model = overrides.model or base_config.model
 
-    # 3. Validate model
-    if provider == "claude":
-        if model not in CLAUDE_MODELS:
-            msg = f"Invalid Claude model: {model}. Must be one of {sorted(CLAUDE_MODELS)}"
-            raise DuctorError(msg)
-    elif provider == "gemini":
-        _validate_gemini_model(model)
-    elif provider == "grok":
-        from ductor_bot.config import get_grok_models
-
-        known = GROK_MODELS | get_grok_models()
-        if model not in known and not model.startswith("grok-"):
-            msg = (
-                f"Invalid Grok model: {model}. Must be one of {sorted(known)} or a grok-* model ID"
+    if provider == "omp":
+        if (
+            model not in base_config.omp_models
+            or overrides.cli_parameters
+            or base_config.docker.enabled
+        ):
+            raise DuctorError(
+                "OMP jobs require a configured alias, host execution and no extra flags"
             )
-            raise DuctorError(msg)
-    elif provider == "pi":
-        known_pi = get_pi_models()
-        if known_pi and model not in known_pi and f"pi/{model}" not in known_pi:
-            msg = f"Invalid Pi model: {model}"
-            raise DuctorError(msg)
-    else:  # codex
-        if codex_cache is None:
-            msg = "Codex cache is required for Codex model validation"
-            raise DuctorError(msg)
-        if not codex_cache.validate_model(model):
-            msg = f"Invalid Codex model: {model}"
-            raise DuctorError(msg)
-
-    # 4. Resolve reasoning effort (Codex, Claude, Grok carry it; others drop it).
-    reasoning_effort = _resolve_reasoning_effort(
-        provider, model, overrides, base_config, codex_cache
-    )
+        model = base_config.omp_models[model]
+        reasoning_effort = _resolve_reasoning_effort(
+            provider, model, overrides, base_config, codex_cache
+        )
+    elif provider == "codex" and model in base_config.codex_local_models:
+        model = base_config.codex_local_models[model]
+        reasoning_effort = ""
+    else:
+        _validate_task_model(provider, model, codex_cache)
+        reasoning_effort = _resolve_reasoning_effort(
+            provider, model, overrides, base_config, codex_cache
+        )
 
     # 5. Merge CLI parameters: base per-provider bucket first, task overrides second.
     #    argparse-style resolution — last flag wins at the CLI level.
@@ -232,4 +218,56 @@ def resolve_cli_config(
         permission_mode=base_config.permission_mode,
         working_dir=base_config.ductor_home,
         file_access=base_config.file_access,
+        claude_account_dir=base_config.claude_account_dir if provider == "claude" else None,
     )
+
+
+def _validate_task_model(provider: str, model: str, codex_cache: CodexModelCache | None) -> None:
+    if provider == "claude":
+        if model not in CLAUDE_MODELS:
+            msg = f"Invalid Claude model: {model}. Must be one of {sorted(CLAUDE_MODELS)}"
+            raise DuctorError(msg)
+    elif provider == "gemini":
+        _validate_gemini_model(model)
+    elif provider in {"grok", "antigravity", "opencode", "pi"}:
+        _validate_discovered_model(provider, model)
+    else:  # Codex is the remaining validated task provider.
+        if codex_cache is None:
+            msg = "Codex cache is required for Codex model validation"
+            raise DuctorError(msg)
+        if not codex_cache.validate_model(model):
+            msg = f"Invalid Codex model: {model}"
+            raise DuctorError(msg)
+
+
+def _validate_discovered_model(provider: str, model: str) -> None:
+    if provider == "grok":
+        from ductor_bot.config import get_grok_models
+
+        known = GROK_MODELS | get_grok_models()
+        if model not in known and not model.startswith("grok-"):
+            msg = (
+                f"Invalid Grok model: {model}. Must be one of {sorted(known)} or a grok-* model ID"
+            )
+            raise DuctorError(msg)
+    elif provider == "antigravity":
+        from ductor_bot.config import ANTIGRAVITY_MODELS, get_antigravity_models
+
+        if model not in ANTIGRAVITY_MODELS | get_antigravity_models():
+            raise DuctorError("Choose antigravity-default or an installed AGY model")
+    elif provider == "opencode":
+        from ductor_bot.config import get_opencode_models
+
+        known = get_opencode_models()
+        if model not in known and "/" not in model:
+            msg = (
+                f"Invalid OpenCode model: {model}. Must be one of {sorted(known)} "
+                "or a <provider>/<model> ID"
+            )
+            raise DuctorError(msg)
+    elif provider == "pi":
+        from ductor_bot.config import get_pi_models
+
+        known_pi = get_pi_models()
+        if known_pi and model not in known_pi:
+            raise DuctorError(f"Invalid Pi model: {model}")

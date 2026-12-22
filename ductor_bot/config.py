@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictInt, field_validator, model_validator
+
+from ductor_bot.claude_accounts import private_account_dir
+from ductor_bot.files.managed_git import GitProject
 
 logger = logging.getLogger(__name__)
 NULLISH_TEXT_VALUES: frozenset[str] = frozenset({"null", "none"})
@@ -45,6 +50,8 @@ class DockerConfig(BaseModel):
     container_name: str = "ductor-sandbox"
     auto_build: bool = True
     mount_host_cache: bool = False
+    mount_grok_home: bool = False
+    mount_opencode_home: bool = False
     mounts: list[str] = Field(default_factory=list)
     published_ports: list[str] = Field(default_factory=list)
     extras: list[str] = Field(default_factory=list)
@@ -89,9 +96,10 @@ _DEFAULT_COMPACT_PROMPT = (
     "1. Preserve entries from the last {preserve_days} days verbatim.\n"
     "2. For older entries, cluster by topic and replace each cluster with "
     "ONE dense entry that preserves all key facts in fewer lines.\n"
-    "3. Target size: roughly {target_lines} lines total.\n"
+    "3. Aim for roughly {target_lines} lines of your own entries. "
+    "Leave the SHARED KNOWLEDGE block unchanged and exclude it from all line counts.\n"
     "4. Do NOT delete facts -- only compress their expression.\n"
-    "If MAINMEMORY.md is already at or below {target_lines} lines, reply "
+    "If your own entries already fit within {target_lines} lines, reply "
     "exactly: COMPACT_NOOP"
 )
 
@@ -153,6 +161,13 @@ class CleanupConfig(BaseModel):
         super().__init__(**data)
 
 
+class MemoryGuardConfig(BaseModel):
+    """Independent byte limits for memory on fresh sessions. Zero disables a limit."""
+
+    warn_bytes: int = Field(default=64 * 1024, ge=0)
+    max_inject_bytes: int = Field(default=0, ge=0)
+
+
 class MemoryFlushConfig(BaseModel):
     """Settings for the pre-compaction silent memory flush (#77)."""
 
@@ -208,6 +223,7 @@ class CLIParametersConfig(BaseModel):
     gemini: list[str] = Field(default_factory=list)
     antigravity: list[str] = Field(default_factory=list)
     grok: list[str] = Field(default_factory=list)
+    opencode: list[str] = Field(default_factory=list)
     pi: list[str] = Field(default_factory=list)
 
 
@@ -241,6 +257,8 @@ class TasksConfig(BaseModel):
     timeout_seconds: float = 3600.0
     finished_retention_hours: int = 168
     finished_keep_last: int = 100
+    progress_updates: bool = False
+    progress_interval_seconds: int = Field(default=30, ge=10, le=3600)
 
 
 class CronDeliveryRetryConfig(BaseModel):
@@ -409,6 +427,7 @@ class SkillSyncProviders(BaseModel):
     codex: bool = True
     gemini: bool = True
     grok: bool = True
+    opencode: bool = True
     pi: bool = True
 
 
@@ -424,12 +443,35 @@ class SkillsConfig(BaseModel):
     sync: SkillSyncProviders = Field(default_factory=SkillSyncProviders)
 
 
-class AgentConfig(BaseModel):
+class ManagedTopicConfig(BaseModel, extra="forbid"):
+    """One explicitly provisioned guest topic bound to a dedicated service account."""
+
+    chat_id: StrictInt = Field(lt=0)
+    topic_id: StrictInt = Field(gt=0)
+    system_user: str
+    allowed_user_ids: list[StrictInt] = Field(min_length=1)
+
+
+OMP_SUPPORTED_EFFORTS = ("off", "low", "medium", "high", "auto")
+
+
+def valid_omp_selector(value: str) -> bool:
+    """Require one explicit provider/model pair, never flags or fuzzy aliases."""
+    return bool(
+        re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}/[a-zA-Z0-9][a-zA-Z0-9._+-]{0,127}", value)
+        and ".." not in value
+    )
+
+
+class AgentConfig(BaseModel, hide_input_in_errors=True):
     """Top-level configuration loaded from config.json."""
 
     log_level: str = "INFO"
     provider: str = "claude"
     model: str = "opus"
+    codex_local_models: dict[str, str] = Field(default_factory=dict, max_length=20)
+    omp_models: dict[str, str] = Field(default_factory=dict, max_length=20)
+    omp_allow_tools: bool = False
     ductor_home: str = "~/.ductor"
     idle_timeout_minutes: int = 1440
     session_age_warning_hours: int = 12
@@ -443,13 +485,16 @@ class AgentConfig(BaseModel):
     reasoning_effort: str = "medium"
     file_access: str = "all"
     append_system_prompt_files: list[str] = Field(default_factory=list)
+    cli_cwd: str | None = None
     # Per-topic project roots: topic name | "<topic_id>" | "<chat_id>:<topic_id>" -> path
     project_roots: dict[str, str] = Field(default_factory=dict)
+    project_picker_enabled: bool = False
     gemini_api_key: str | None = None
     streaming: StreamingConfig = Field(default_factory=StreamingConfig)
     docker: DockerConfig = Field(default_factory=DockerConfig)
     heartbeat: HeartbeatConfig = Field(default_factory=HeartbeatConfig)
     cleanup: CleanupConfig = Field(default_factory=CleanupConfig)
+    memory_guard: MemoryGuardConfig = Field(default_factory=MemoryGuardConfig)
     memory_flush: MemoryFlushConfig = Field(default_factory=MemoryFlushConfig)
     memory_reflection: MemoryReflectionConfig = Field(default_factory=MemoryReflectionConfig)
     memory_compaction: MemoryCompactionConfig = Field(default_factory=MemoryCompactionConfig)
@@ -469,15 +514,61 @@ class AgentConfig(BaseModel):
     language: str = "en"
     update_check: bool = True
     group_mention_only: bool = False
+    group_quiet: Literal["off", "no_indicators", "reply_only"] = "off"
+    group_media_error_notify: bool = True
     interagent_port: int = 8799
     transport: str = "telegram"  # "telegram" | "matrix" | "slack"
     transports: list[str] = Field(default_factory=list)
     telegram_token: str = ""
     allowed_user_ids: list[int] = Field(default_factory=list)
+    telegram_operator_ids: list[StrictInt] = Field(default_factory=list)
+    file_management_enabled: bool = False
+    file_git_projects: list[GitProject] = Field(default_factory=list)
+    claude_accounts: dict[str, str] = Field(default_factory=dict)
+    claude_account: str = ""
+    personas: dict[str, str] = Field(default_factory=dict)
+    persona_prompt: bool = False
+    managed_topics: list[ManagedTopicConfig] = Field(default_factory=list)
     allowed_group_ids: list[int] = Field(default_factory=list)
     allowed_channel_ids: list[int] = Field(default_factory=list)
     matrix: MatrixConfig = Field(default_factory=MatrixConfig)
     slack: SlackConfig = Field(default_factory=SlackConfig)
+
+    @model_validator(mode="after")
+    def _validate_omp_models(self) -> AgentConfig:
+        for alias, selector in self.omp_models.items():
+            if not re.fullmatch(r"omp-[a-z0-9][a-z0-9._-]{0,31}", alias) or not valid_omp_selector(
+                selector
+            ):
+                raise ValueError("Use omp- aliases mapped to exact provider/model IDs")
+        if self.provider == "omp" and self.model not in self.omp_models:
+            raise ValueError("Set model to a configured omp- alias")
+        return self
+
+    @field_validator("codex_local_models")
+    @classmethod
+    def validate_codex_local_models(cls, aliases: dict[str, str]) -> dict[str, str]:
+        for alias, model in aliases.items():
+            if not re.fullmatch(r"local-[a-z0-9][a-z0-9._-]{0,32}", alias):
+                raise ValueError("Codex local aliases must start with local- and use lowercase IDs")
+            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/+-]{0,191}", model) or ".." in model:
+                raise ValueError("Provide a model ID, not options, a path or a command")
+        return aliases
+
+    @field_validator("cli_cwd")
+    @classmethod
+    def _validate_cli_cwd(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        try:
+            path = Path(value).expanduser()
+            if path.is_absolute() and path.is_dir():
+                return str(path.resolve(strict=True))
+        except (OSError, RuntimeError) as exc:
+            msg = "Cannot resolve cli_cwd"
+            raise ValueError(msg) from exc
+        msg = "cli_cwd must be an existing absolute directory"
+        raise ValueError(msg)
 
     @field_validator("gemini_api_key", mode="before")
     @classmethod
@@ -513,6 +604,108 @@ class AgentConfig(BaseModel):
         else:
             self.transport = self.transports[0]
         return self
+
+    @field_validator("claude_accounts")
+    @classmethod
+    def _validate_claude_accounts(cls, values: dict[str, str]) -> dict[str, str]:
+        accounts: dict[str, str] = {}
+        for alias, value in values.items():
+            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,29}", alias):
+                msg = "Use a short alphanumeric Claude account alias (up to 30 characters)"
+                raise ValueError(msg)
+            accounts[alias] = private_account_dir(value)
+        if len(set(accounts.values())) != len(accounts):
+            msg = "Each Claude account requires a separate profile directory"
+            raise ValueError(msg)
+        return accounts
+
+    @property
+    def claude_account_dir(self) -> str | None:
+        """Selected profile, or the CLI default when account switching is disabled."""
+        return self.claude_accounts[self.claude_account] if self.claude_accounts else None
+
+    @model_validator(mode="after")
+    def _validate_git_projects(self) -> AgentConfig:
+        if self.file_git_projects and not self.file_management_enabled:
+            raise ValueError("Managed Git requires file_management_enabled")
+        roots = {project.root for project in self.file_git_projects}
+        if len(roots) != len(self.file_git_projects):
+            raise ValueError("Each Git project directory must be unique")
+        if any(
+            project.auth_file and project.auth_file.is_relative_to(root)
+            for project in self.file_git_projects
+            for root in roots
+        ):
+            raise ValueError("Keep Git authorization files outside all managed projects")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_personas(self) -> AgentConfig:
+        if self.persona_prompt and not self.personas:
+            raise ValueError("persona_prompt requires an operator-provided persona catalogue")
+        if self.personas and any(
+            flag.partition("=")[0] in {"--agent", "--agents"} for flag in self.cli_parameters.claude
+        ):
+            raise ValueError("Remove --agent and --agents when using configured personas")
+        for alias, text in self.personas.items():
+            if not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", alias):
+                raise ValueError("Use lowercase Claude agent names of up to 40 characters")
+            if not text.strip() or len(text) > 4096 or "\x00" in text:
+                raise ValueError("Persona instructions must contain 1 to 4096 characters")
+        return self
+
+    @model_validator(mode="after")
+    def _validate_operator_mode(self) -> AgentConfig:
+        if (self.claude_account or self.claude_accounts) and (
+            self.claude_account not in self.claude_accounts or self.docker.enabled
+        ):
+            msg = "Claude profiles require a configured claude_account and host execution"
+            raise ValueError(msg)
+        if self.project_picker_enabled and (not self.project_roots or self.docker.enabled):
+            raise ValueError("The topic project picker requires host project_roots")
+        if not (
+            self.personas
+            or self.project_picker_enabled
+            or self.managed_topics
+            or self.claude_accounts
+            or self.file_management_enabled
+            or self.telegram_operator_ids
+        ):
+            return self
+        if not self.telegram_operator_ids or any(uid <= 0 for uid in self.telegram_operator_ids):
+            msg = "Host management requires explicit positive telegram_operator_ids"
+            raise ValueError(msg)
+        if set(self.telegram_operator_ids) != set(self.allowed_user_ids):
+            msg = "Only explicit operators may have normal bot access when management is enabled"
+            raise ValueError(msg)
+        if self.transports != ["telegram"] or self.api.enabled or self.webhooks.enabled:
+            msg = "Operator mode requires Telegram only, with the direct API and webhooks disabled"
+            raise ValueError(msg)
+        return self
+
+    @model_validator(mode="after")
+    def _validate_managed_topics(self) -> AgentConfig:
+        from ductor_bot.topic_worker import distinct_uid
+
+        bindings: set[tuple[int, int]] = set()
+        uids: set[int] = set()
+        for topic in self.managed_topics:
+            if topic.chat_id not in self.allowed_group_ids:
+                raise ValueError("Managed topics require an explicitly allowed group")
+            if any(uid <= 0 or uid in self.allowed_user_ids for uid in topic.allowed_user_ids):
+                raise ValueError("Managed guest IDs must be positive and separate from operators")
+            binding = (topic.chat_id, topic.topic_id)
+            uid = distinct_uid(topic.system_user)
+            if binding in bindings or uid in uids:
+                raise ValueError("Managed topics require unique bindings and service accounts")
+            bindings.add(binding)
+            uids.add(uid)
+        return self
+
+    @property
+    def has_host_projects(self) -> bool:
+        """Host project launches may run outside the workspace."""
+        return not self.docker.enabled and bool(self.cli_cwd or self.project_roots)
 
     @property
     def is_multi_transport(self) -> bool:
@@ -560,9 +753,9 @@ def resolve_user_timezone(configured: str = "") -> ZoneInfo:
 
 def _detect_host_timezone() -> ZoneInfo | None:
     """Detect timezone on Windows via datetime."""
-    import datetime
+    import datetime as dt
 
-    local_tz = datetime.datetime.now(datetime.UTC).astimezone().tzinfo
+    local_tz = dt.datetime.now(dt.UTC).astimezone().tzinfo
     if local_tz is None:
         return None
     tz_name = getattr(local_tz, "key", None) or str(local_tz)
@@ -639,11 +832,8 @@ GROK_SUPPORTED_EFFORTS: tuple[str, ...] = (
 
 # Pi is a multi-provider harness. ductor stores its models as
 # ``pi/<pi-provider>/<model-id>`` so they never collide with native provider
-# IDs; plain ``<pi-provider>/<model-id>`` IDs are also recognized once the Pi
-# catalog has been discovered.
+# IDs or opencode's ``<provider>/<model>`` namespace.
 PI_MODEL_PREFIX = "pi/"
-# Pi accepts off/minimal/low/medium/high/xhigh/max and clamps unsupported
-# levels per model. ductor's "none" maps to Pi's "off".
 PI_SUPPORTED_EFFORTS: tuple[str, ...] = (
     "none",
     "minimal",
@@ -654,10 +844,28 @@ PI_SUPPORTED_EFFORTS: tuple[str, ...] = (
     "max",
 )
 
+STATIC_EFFORTS = {
+    "claude": CLAUDE_SUPPORTED_EFFORTS,
+    "antigravity": ("none", "low", "medium", "high", "xhigh", "max"),
+    "grok": GROK_SUPPORTED_EFFORTS,
+    "omp": OMP_SUPPORTED_EFFORTS,
+    "pi": PI_SUPPORTED_EFFORTS,
+}
+
 _runtime_gemini: list[frozenset[str]] = [frozenset()]
 _runtime_antigravity: list[frozenset[str]] = [frozenset()]
 _runtime_grok: list[frozenset[str]] = [frozenset()]
 _runtime_grok_ordered: list[tuple[str, ...]] = [()]
+
+# opencode model IDs take the "<provider>/<model>" form and depend on the
+# providers the user has configured; there is no stable hardcoded list.
+OPENCODE_MODELS_ORDERED: tuple[str, ...] = ()
+OPENCODE_MODELS: frozenset[str] = frozenset(OPENCODE_MODELS_ORDERED)
+
+_runtime_opencode: list[frozenset[str]] = [frozenset()]
+_runtime_opencode_ordered: list[tuple[str, ...]] = [()]
+_runtime_opencode_default: list[str] = [""]
+_runtime_opencode_recent: list[tuple[str, ...]] = [()]
 _runtime_pi: list[frozenset[str]] = [frozenset()]
 _runtime_pi_ordered: list[tuple[str, ...]] = [()]
 
@@ -669,6 +877,12 @@ class ModelRegistry:
     Gemini / Antigravity / Grok models refresh from CLI discovery when available.
     Codex models are discovered dynamically at runtime.
     """
+
+    def resolve_provider(self, model: str, *, default_model: str, provider: str) -> str:
+        """Respect the selected CLI, including custom and overlapping model IDs."""
+        if model == default_model and provider:
+            return provider
+        return self.provider_for(model)
 
     @staticmethod
     def provider_for(model_id: str) -> str:
@@ -694,9 +908,16 @@ class ModelRegistry:
             return "antigravity"
         if model_id in GROK_MODELS or model_id in _runtime_grok[0] or model_id.startswith("grok-"):
             return "grok"
-        if is_pi_model_id(model_id):
+        if model_id.startswith("pi/"):
             return "pi"
-        return "codex"
+        if model_id.startswith("codex/"):
+            return "codex"
+        if model_id in _runtime_pi[0]:
+            return "pi"
+        # opencode model IDs always carry a "/" (<provider>/<model>) separator.
+        if "/" in model_id:
+            return "opencode"
+        return "omp" if model_id.startswith("omp-") else "codex"
 
 
 def get_gemini_models() -> frozenset[str]:
@@ -776,11 +997,60 @@ def reset_grok_models() -> None:
     _runtime_grok_ordered[0] = ()
 
 
-def is_pi_model_id(model_id: str) -> bool:
-    """Return True when *model_id* addresses a Pi catalog model."""
-    if model_id.startswith(PI_MODEL_PREFIX):
-        return True
-    return bool(model_id) and f"{PI_MODEL_PREFIX}{model_id}" in _runtime_pi[0]
+def get_opencode_models() -> frozenset[str]:
+    """Return dynamically discovered opencode models (may be empty)."""
+    return _runtime_opencode[0]
+
+
+def get_opencode_models_ordered() -> tuple[str, ...]:
+    """Return opencode models in discovery order (empty when unknown)."""
+    return _runtime_opencode_ordered[0]
+
+
+def get_opencode_default_model() -> str:
+    """Return the user's default opencode model (``""`` when unknown)."""
+    return _runtime_opencode_default[0]
+
+
+def get_opencode_recent_models() -> tuple[str, ...]:
+    """Return recently used opencode models, newest first (may be empty)."""
+    return _runtime_opencode_recent[0]
+
+
+def set_opencode_models(models: tuple[str, ...] | frozenset[str] | list[str]) -> None:
+    """Set runtime opencode models discovered from ``opencode models``.
+
+    Refuses to overwrite with an empty set to prevent cache wipe.
+    Preserves discovery order when a sequence is provided.
+    """
+    if not models:
+        return
+    if isinstance(models, frozenset):
+        ordered = tuple(sorted(models))
+    else:
+        ordered = tuple(dict.fromkeys(models))  # dedupe, keep order
+    if not ordered:
+        return
+    _runtime_opencode_ordered[0] = ordered
+    _runtime_opencode[0] = frozenset(ordered)
+
+
+def set_opencode_default_model(model: str) -> None:
+    """Set the user's default opencode model (empty string clears it)."""
+    _runtime_opencode_default[0] = model
+
+
+def set_opencode_recent_models(models: tuple[str, ...] | list[str]) -> None:
+    """Set recently used opencode models (empty tuple clears them)."""
+    _runtime_opencode_recent[0] = tuple(dict.fromkeys(models))
+
+
+def reset_opencode_models() -> None:
+    """Clear runtime opencode models. For test teardown only."""
+    _runtime_opencode[0] = frozenset()
+    _runtime_opencode_ordered[0] = ()
+    _runtime_opencode_default[0] = ""
+    _runtime_opencode_recent[0] = ()
 
 
 def get_pi_models() -> frozenset[str]:
@@ -794,11 +1064,7 @@ def get_pi_models_ordered() -> tuple[str, ...]:
 
 
 def set_pi_models(models: tuple[str, ...] | frozenset[str] | list[str]) -> None:
-    """Set runtime Pi models discovered from ``pi --list-models``.
-
-    Refuses to overwrite with an empty set to prevent cache wipe. Preserves
-    discovery order when a sequence is provided.
-    """
+    """Set runtime Pi models discovered from ``pi --list-models``."""
     if not models:
         return
     if isinstance(models, frozenset):

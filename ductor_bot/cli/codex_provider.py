@@ -9,6 +9,7 @@ from pathlib import Path
 from shutil import which
 from typing import TYPE_CHECKING
 
+from ductor_bot.cli._log_redact import redact_error_text
 from ductor_bot.cli.base import (
     BaseCLI,
     CLIConfig,
@@ -83,7 +84,7 @@ class CodexCLI(BaseCLI):
     def _find_cli() -> str:
         path = which("codex")
         if not path:
-            msg = "codex CLI not found on PATH. Install via: npm install -g @openai/codex"
+            msg = "codex CLI not found on PATH. See https://developers.openai.com/codex/cli/"
             raise FileNotFoundError(msg)
         return path
 
@@ -133,6 +134,8 @@ class CodexCLI(BaseCLI):
         cmd += self._model_flags()
         if cfg.reasoning_effort and cfg.reasoning_effort != "default":
             cmd += ["-c", f"model_reasoning_effort={cfg.reasoning_effort}"]
+        if cfg.cli_parameters:
+            cmd.extend(cfg.cli_parameters)
         cmd += ["--", session_id]
         cmd.append("-")
         return cmd
@@ -174,14 +177,6 @@ class CodexCLI(BaseCLI):
         cmd.append("-")
         return cmd
 
-    def _docker_wrap(self, cmd: list[str]) -> tuple[list[str], str | None]:
-        """Keep stdin open for Dockerized Codex so piped prompts reach the CLI."""
-        return docker_wrap(
-            cmd,
-            self._config,
-            interactive=True,
-        )
-
     async def send(
         self,
         prompt: str,
@@ -195,21 +190,21 @@ class CodexCLI(BaseCLI):
             logger.debug("continue_session is not supported by Codex CLI, ignoring")
         final_prompt = self._compose_prompt(prompt)
         cmd = self._build_command(prompt, resume_session, json_output=True)
-        exec_cmd, use_cwd = self._docker_wrap(cmd)
-        _log_cmd(exec_cmd)
-        return await run_oneshot_subprocess(
-            config=self._config,
-            spec=SubprocessSpec(
-                exec_cmd,
-                use_cwd,
-                prompt,
-                timeout_seconds,
-                timeout_controller,
-                stdin_text=final_prompt,
-            ),
-            parse_output=self._parse_output,
-            provider_label="Codex",
-        )
+        with docker_wrap(cmd, self._config, interactive=True) as (exec_cmd, use_cwd):
+            _log_cmd(exec_cmd)
+            return await run_oneshot_subprocess(
+                config=self._config,
+                spec=SubprocessSpec(
+                    exec_cmd,
+                    use_cwd,
+                    prompt,
+                    timeout_seconds,
+                    timeout_controller,
+                    stdin_text=final_prompt,
+                ),
+                parse_output=self._parse_output,
+                provider_label="Codex",
+            )
 
     async def send_streaming(
         self,
@@ -222,46 +217,46 @@ class CodexCLI(BaseCLI):
         """Send a prompt and yield stream events as they arrive."""
         final_prompt = self._compose_prompt(prompt)
         cmd = self._build_command(prompt, resume_session, json_output=True)
-        exec_cmd, use_cwd = self._docker_wrap(cmd)
-        _log_cmd(exec_cmd, streaming=True)
+        with docker_wrap(cmd, self._config, interactive=True) as (exec_cmd, use_cwd):
+            _log_cmd(exec_cmd, streaming=True)
 
-        state = _StreamState()
-        thinking_filter = CodexThinkingFilter()
+            state = _StreamState()
+            thinking_filter = CodexThinkingFilter()
 
-        async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
-            if not line:
-                return
-            for raw_event in parse_codex_stream_event(line):
-                for event in thinking_filter.process(raw_event):
+            async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
+                if not line:
+                    return
+                for raw_event in parse_codex_stream_event(line):
+                    for event in thinking_filter.process(raw_event):
+                        state.track(event)
+                        yield event
+
+            async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
+                for event in thinking_filter.flush():
                     state.track(event)
                     yield event
-            for event in thinking_filter.flush():
-                state.track(event)
+                yield _codex_final_result(
+                    result,
+                    state.accumulated_text,
+                    state.thread_id,
+                    state.last_error_message,
+                )
+
+            async for event in run_streaming_subprocess(
+                config=self._config,
+                spec=SubprocessSpec(
+                    exec_cmd,
+                    use_cwd,
+                    prompt,
+                    timeout_seconds,
+                    timeout_controller,
+                    stdin_text=final_prompt,
+                ),
+                line_handler=line_handler,
+                provider_label="Codex",
+                post_handler=post_handler,
+            ):
                 yield event
-
-        async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
-            yield _codex_final_result(
-                result,
-                state.accumulated_text,
-                state.thread_id,
-                state.last_error_message,
-            )
-
-        async for event in run_streaming_subprocess(
-            config=self._config,
-            spec=SubprocessSpec(
-                exec_cmd,
-                use_cwd,
-                prompt,
-                timeout_seconds,
-                timeout_controller,
-                stdin_text=final_prompt,
-            ),
-            line_handler=line_handler,
-            provider_label="Codex",
-            post_handler=post_handler,
-        ):
-            yield event
 
     @staticmethod
     def _parse_output(
@@ -272,7 +267,7 @@ class CodexCLI(BaseCLI):
         """Parse Codex subprocess output into a CLIResponse."""
         stderr_text = stderr.decode(errors="replace")[:2000] if stderr else ""
         if stderr_text:
-            logger.warning("Codex stderr (exit=%s): %s", returncode, stderr_text[:500])
+            logger.warning("Codex stderr (exit=%s): %s", returncode, redact_error_text(stderr_text))
 
         raw = stdout.decode(errors="replace").strip()
         if not raw:
@@ -290,7 +285,7 @@ class CodexCLI(BaseCLI):
         cleaned_stderr = _strip_codex_stdin_notices(stderr_text)
         parsed_error = _extract_codex_error_detail(raw)
         if result_text:
-            result = result_text
+            result = parsed_error if is_error and parsed_error else result_text
         elif is_error:
             stdout_fallback = "" if _is_codex_protocol_only(raw) else cleaned_stdout
             result = parsed_error or cleaned_stderr or stdout_fallback or _CODEX_NO_FINAL_RESPONSE
@@ -304,11 +299,16 @@ class CodexCLI(BaseCLI):
             is_error=is_error or not result_text,
             returncode=returncode,
             stderr=stderr_text,
+            partial_output=result_text if is_error else "",
             usage=usage or {},
         )
 
         if response.is_error:
-            logger.error("Codex error exit=%s: %s", returncode, response.result[:300])
+            logger.error(
+                "Codex error exit=%s: %s",
+                returncode,
+                redact_error_text(response.result, max_length=300),
+            )
         else:
             logger.info(
                 "Codex done session=%s tokens=%d",
@@ -347,7 +347,7 @@ def _codex_final_result(
         logger.error(
             "Codex stream exited with code %d: %s",
             result.process.returncode,
-            error_detail[:300],
+            redact_error_text(error_detail, max_length=300),
         )
         return ResultEvent(
             type="result",

@@ -51,12 +51,15 @@ QuickCommandHandler = Callable[[int, "Message"], Awaitable[bool]]
 
 QUICK_COMMANDS: frozenset[str] = frozenset(
     {
+        "/menu",
+        "/help",
         "/status",
         "/memory",
         "/cron",
         "/diagnose",
         "/model",
         "/showfiles",
+        "/files",
         "/sessions",
         "/tasks",
         "/where",
@@ -88,6 +91,14 @@ RejectedCallback = Callable[[int, str, str], None]
 """Sync callback for rejected group messages: (chat_id, chat_type, title)."""
 
 
+def _valid_operator_chat(message: object, user_id: int) -> bool:
+    if not isinstance(message, Message) or message.sender_chat is not None:
+        return False
+    if message.chat.type == "private":
+        return message.chat.id == user_id
+    return message.chat.type in ("group", "supergroup") and message.chat.id < 0
+
+
 class AuthMiddleware(BaseMiddleware):
     """Outer middleware: silently drop messages from unauthorized users/groups.
 
@@ -102,10 +113,12 @@ class AuthMiddleware(BaseMiddleware):
         *,
         allowed_group_ids: set[int] | None = None,
         on_rejected: RejectedCallback | None = None,
+        operator_ids: frozenset[int] = frozenset(),
     ) -> None:
         self._allowed_users = allowed_user_ids
         self._allowed_groups = allowed_group_ids if allowed_group_ids is not None else set()
         self._on_rejected = on_rejected
+        self._operator_ids = operator_ids
 
     async def __call__(
         self,
@@ -118,15 +131,19 @@ class AuthMiddleware(BaseMiddleware):
         else:
             return await handler(event, data)
 
-        if not user:
+        message = event if isinstance(event, Message) else event.message
+        if not user or (
+            self._operator_ids
+            and (
+                user.is_bot
+                or user.id not in self._operator_ids
+                or not _valid_operator_chat(message, user.id)
+            )
+        ):
             return None
 
         # Resolve chat: Message.chat directly, CallbackQuery via .message.chat.
-        chat = None
-        if isinstance(event, Message):
-            chat = event.chat
-        elif isinstance(event, CallbackQuery) and event.message is not None:
-            chat = getattr(event.message, "chat", None)
+        chat = getattr(message, "chat", None)
 
         chat_type = chat.type if chat else None
 
@@ -169,6 +186,7 @@ class SequentialMiddleware(BaseMiddleware):
         topic_names: TopicNameCache | None = None,
         *,
         group_mention_only: bool = False,
+        quiet_groups: bool = False,
     ) -> None:
         self._lock_pool = lock_pool if lock_pool is not None else LockPool()
         self._topic_names = topic_names
@@ -182,7 +200,12 @@ class SequentialMiddleware(BaseMiddleware):
         self._bot: Bot | None = None
         self._bot_id: int | None = None
         self._bot_username: str | None = None
-        self._group_mention_only = group_mention_only
+        self.set_group_filters(mention_only=group_mention_only, quiet=quiet_groups)
+
+    def set_group_filters(self, *, mention_only: bool, quiet: bool) -> None:
+        """Keep pre-queue filters aligned with hot-reloaded message settings."""
+        self._group_mention_only = mention_only
+        self._quiet_groups = quiet
 
     @property
     def lock_pool(self) -> LockPool:
@@ -407,7 +430,7 @@ class SequentialMiddleware(BaseMiddleware):
             del self._pending[chat_id]
 
     async def _send_indicator(self, chat_id: int, entry: _QueueEntry, event: Message) -> None:
-        if not self._bot:
+        if not self._bot or (self._quiet_groups and event.chat.type in ("group", "supergroup")):
             return
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[

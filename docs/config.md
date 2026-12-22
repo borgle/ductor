@@ -1,12 +1,42 @@
-# Configuration
+# Configuration reference
 
-Runtime config file: `~/.ductor/config/config.json`.
+Use `ductor onboarding` for the first setup. Edit the existing
+`~/.ductor/config/config.json` for subsequent changes. Copy only the
+settings you need from [the example](../config.example.json). Keep tokens
+and paths private. Validate JSON and back up the original before editing.
 
-Seed source: `<repo>/config.example.json` (source checkout) or packaged fallback `ductor_bot/_config_example.json` (installed mode).
+| Task | Start with |
+| --- | --- |
+| Connect a chat | [Telegram](modules/bot.md), [Matrix](matrix-setup.md), [Slack](slack-setup.md) |
+| Change host access | [Operator mode](modules/operators.md), [file and Git controls](#file_git_projects) |
+| Choose a working directory | [Host default](#cli_cwd), [topic mappings](#project_roots), [project picker](#project_picker_enabled) |
+| Change providers | [Coding CLIs](modules/cli.md), [local Codex models](#use-a-local-model-through-codex), [Oh My Pi](modules/omp.md) |
+| Select Claude accounts or roles | [Accounts](modules/operators.md#switch-claude-code-accounts), [personas](modules/personas.md) |
+| Tune scheduled work | [Tasks](#tasksconfig), [heartbeat](#heartbeatconfig), [automation](automation.md) |
+| Protect persistent memory | [Memory guard](#memoryguardconfig), [workspace](modules/workspace.md) |
+| Know when changes take effect | [Reload and restart](modules/config_reload.md) |
 
-## Config Creation
+## Config creation
 
-Primary path: `ductor onboarding` (interactive wizard) writes `config.json` with user-provided values merged into `AgentConfig` defaults.
+First-run setup combines your choices with `AgentConfig` defaults.
+Source installations use `config.example.json` as a seed. Installed wheels
+include `ductor_bot/_config_example.json`. The two can differ from runtime
+defaults, especially the example model and timeout.
+
+## Use a local model through Codex
+
+First make sure the Codex CLI can run your model with your existing provider settings. ductor uses that CLI configuration. It does not configure or start a model server.
+
+```json
+{
+  "provider": "codex",
+  "model": "local-dev",
+  "codex_local_models": {"local-dev": "lab/llama:8b"}
+}
+```
+
+Replace the example model ID with the one your local provider expects. Restart ductor, then pick the alias under `/model` → Codex. The same alias works in tasks and as `@local-dev`. Use up to 20 short lowercase aliases starting with `local-`. Aliases keep slashes and tags out of Telegram callbacks. ductor sends the mapped ID to Codex without a cloud reasoning preset. The endpoint and data handling depend on your Codex settings.
+
 
 ## Load & Merge Behavior
 
@@ -47,9 +77,8 @@ export MY_VAR="quoted value"
 
 Propagation:
 
-- host CLI execution: merged into subprocess env via `_build_subprocess_env()`
-- Docker exec: injected as `-e` flags via `docker_wrap()`
-- Docker container creation: injected as `-e` flags via `_start_container()`
+- host CLI execution uses `build_subprocess_env()`
+- Docker uses a private, temporary `--env-file` for `docker run` and `docker exec`. ductor removes the temporary file when the command ends. Values stay out of process arguments and the Docker client environment. Users with access to the Docker daemon can still read the container configuration via `docker inspect`.
 - sub-agents and background tasks: inherited through the same execution paths
 
 Priority (highest to lowest):
@@ -65,7 +94,19 @@ Changes take effect on the next CLI invocation (mtime-based cache invalidation, 
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `log_level` | `str` | `"INFO"` | Applied at startup unless CLI `--verbose` is used |
-| `provider` | `str` | `"claude"` | Default provider |
+| `provider` | `str` | `"claude"` | Explicit backend for the configured default model |
+| `codex_local_models` | object | `{}` | Local Codex alias to model ID |
+| `omp_models` | object | `{}` | Up to 20 explicit [Oh My Pi](modules/omp.md) aliases |
+| `omp_allow_tools` | boolean | `false` | Allow OMP tools only with `bypassPermissions` on interactive calls |
+| `telegram_operator_ids` | list of integers | `[]` | Explicit Telegram host operators. Must match `allowed_user_ids` when enabled |
+| `file_management_enabled` | boolean | `false` | Private Linux file management for operators |
+| `project_picker_enabled` | boolean | `false` | Operator project selection in eligible topics |
+| `managed_topics` | list | `[]` | Reserved groups with dedicated [Linux workers](modules/operators.md#managed-guest-topics-on-linux) |
+| `claude_accounts` | object | `{}` | Alias to private Claude configuration directory |
+| `claude_account` | string | `""` | Active configured Claude alias |
+| `personas` | object | `{}` | Claude role name to trusted instructions |
+| `persona_prompt` | boolean | `false` | Offer a role before the first eligible request |
+| `slack` | `SlackConfig` | empty | Socket Mode tokens and channel and user allowlists. See [Slack setup](slack-setup.md) |
 | `model` | `str` | `"opus"` | Default model ID |
 | `ductor_home` | `str` | `"~/.ductor"` | Runtime home root |
 | `idle_timeout_minutes` | `int` | `1440` | Session freshness idle timeout (`0` disables idle expiry) |
@@ -81,15 +122,19 @@ Changes take effect on the next CLI invocation (mtime-based cache invalidation, 
 | `cli_timeout` | `float` | `1800.0` | Legacy/global timeout. Still used by cron/webhook `cron_task`, inter-agent turns, stale-process heartbeat cleanup, and as fallback for unknown timeout paths |
 | `reasoning_effort` | `str` | `"medium"` | Default reasoning effort for Claude (`--effort`) and Codex (`-c model_reasoning_effort`); per-session override via `/effort` |
 | `append_system_prompt_files` | `list[str]` | `[]` | Workspace-relative files appended to the system prompt on every agent-driven turn (chat, named sessions, inter-agent, tasks); paths escaping the workspace and files over 256 KiB are skipped |
+| `cli_cwd` | `str` or `null` | `null` | Default working directory for host CLI turns |
 | `project_roots` | `dict[str, str]` | `{}` | Per-topic working-directory override: maps a topic key to a directory the CLI runs in instead of the shared workspace (see below) |
+| `file_git_projects` | `list[GitProject]` | `[]` | Explicitly trusted Git checkout roots, matching HTTPS origin URLs and fixed branches for Telegram operators |
 | `file_access` | `str` | `"all"` | File access scope (`all`, `home`, `workspace`) for file sends and API `GET /files`; unknown values fall back to workspace-only |
 | `gemini_api_key` | `str \| None` | `None` | Config fallback key injected for Gemini API-key mode |
-| `transport` | `str` | `"telegram"` | Messaging transport: `"telegram"` or `"matrix"` |
+| `transport` | `str` | `"telegram"` | Messaging transport, one of `"telegram"`, `"matrix"`, `"slack"` |
 | `transports` | `list[str]` | `[]` | List of transports to run in parallel (e.g. `["telegram", "matrix"]`). When empty, falls back to single `transport` value. |
 | `telegram_token` | `str` | `""` | Telegram bot token (required when `transport=telegram`) |
 | `allowed_user_ids` | `list[int]` | `[]` | Telegram user allowlist (applies in both private and group chats) |
 | `allowed_group_ids` | `list[int]` | `[]` | Telegram group allowlist (which groups the bot can operate in; default `[]` = no groups, fail-closed). In groups, both the group and the user must be allowlisted |
 | `allowed_channel_ids` | `list[int]` | `[]` | Telegram channel allowlist for join/audit behavior; unauthorized channels are auto-left |
+| `group_quiet` | `str` | `"off"` | Telegram groups only. `"no_indicators"` sends only final replies. `"reply_only"` also hides replies unless the user replied to the bot. Both still process permitted messages and suppress an exact `<<SILENT_ACK>>` result |
+| `group_media_error_notify` | `bool` | `true` | Set to `false` to log Telegram group download errors without posting them. Private chats always receive feedback |
 | `group_mention_only` | `bool` | `false` | Mention/reply gating in group rooms. Telegram: filter only (no auth bypass). Matrix: in non-DM rooms this bypasses `allowed_users` and uses room + mention/reply as gate |
 | `matrix` | `MatrixConfig` | see below | Matrix homeserver connection (required when `transport=matrix`) |
 | `streaming` | `StreamingConfig` | see below | Streaming tuning |
@@ -97,6 +142,7 @@ Changes take effect on the next CLI invocation (mtime-based cache invalidation, 
 | `heartbeat` | `HeartbeatConfig` | see below | Background heartbeat config |
 | `memory_flush` | `MemoryFlushConfig` | see below | Silent pre-compaction memory flush after streaming compact boundaries |
 | `memory_reflection` | `MemoryReflectionConfig` | see below | Optional periodic memory reflection hook |
+| `memory_guard` | `MemoryGuardConfig` | see below | Owner alerts and an optional byte limit for injected memory |
 | `memory_compaction` | `MemoryCompactionConfig` | see below | LLM-driven `MAINMEMORY.md` compaction policy |
 | `cleanup` | `CleanupConfig` | see below | Daily file-retention cleanup |
 | `webhooks` | `WebhookConfig` | see below | Webhook HTTP server config |
@@ -123,6 +169,19 @@ transports in parallel and `transport` is auto-set to the first
 entry. A model validator normalizes both fields at load time so
 they stay consistent.
 
+### `cli_cwd`
+
+Set `"cli_cwd": "~/code/project"` to start the provider CLI in a trusted directory.
+Supply an existing absolute path or a path beginning with `~/`. The default
+`null` keeps the agent workspace. A matching `project_roots` entry takes priority.
+Docker and named sessions keep their workspace. Configure each sub-agent
+separately in `agents.json` to give it a project directory.
+
+The directory changes the CLI's starting point. ductor still loads secrets
+from the agent's own home and keeps `DUCTOR_HOME`, shared memory and tools
+anchored to the original workspace. Provider CLIs can load project settings
+and instructions themselves. Only choose directories whose contents you trust.
+
 ### `project_roots`
 
 Maps a forum topic to a working directory the CLI runs in instead of the shared
@@ -130,11 +189,14 @@ workspace (`resolve_project_root` in `workspace/project_roots.py`, wired through
 `Orchestrator._resolve_request_working_dir` and applied at the single
 `CLIService._make_cli` choke point).
 
-Keys are tried in priority order; the first that maps to an existing directory wins:
+Keys are checked in this order.
 
-1. the human-readable topic name (as shown in Telegram),
-2. `"<chat_id>:<topic_id>"` (disambiguates equal topic ids across chats),
-3. `"<topic_id>"` (plain topic id).
+1. `"<chat_id>:<topic_id>"` identifies a topic in exactly one group.
+2. `"<topic_id>"` applies across groups.
+3. A topic name matches when neither ID key is configured.
+
+Missing directories do not redirect a configured topic to another named project.
+Numeric names cannot claim another topic's ID mapping.
 
 ```json
 {
@@ -148,12 +210,81 @@ Keys are tried in priority order; the first that maps to an existing directory w
 
 Behavior:
 
-- only applies inside a topic (`topic_id` set); the general chat and named sessions (`ns:` — resume consistency) always keep the default workspace.
+- only applies inside a topic (`topic_id` set); the general chat uses `cli_cwd` if configured. Named sessions use the agent workspace for resume consistency.
 - skipped in Docker mode: `docker_wrap` maps cwd into the container relative to the workspace and would fail on an outside path.
-- when an override is active, a note is appended to the system prompt telling the agent to address bot memory (`memory_system/MAINMEMORY.md`) by its absolute workspace path, so a relative reference does not land inside the user's project repo.
+- Ductor-generated memory, hook, heartbeat, task and media instructions point back to the bot workspace. User messages and attachment captions keep their original project-relative paths.
 - hot-reloadable.
 
 Security note: topic **names** are set by anyone with Telegram's "Manage Topics" right, so in a multi-admin group a name key can be claimed by renaming an unrelated topic. Prefer `"<chat_id>:<topic_id>"` keys for sensitive roots.
+
+### `file_git_projects`
+
+Git sync is off by default. Enable [private Telegram operator mode](modules/operators.md)
+and `file_management_enabled`, then list each trusted standalone checkout. The
+file browser must also be allowed to show the project directory. Restart after
+changing these settings. Sub-agents never inherit this list.
+
+```json
+{
+  "file_git_projects": [
+    {
+      "root": "/srv/projects/notes",
+      "url": "https://git.example.org/team/notes.git",
+      "branch": "main",
+      "auth_file": "/srv/private/notes-auth"
+    }
+  ]
+}
+```
+
+Use a POSIX host with a current system Git. Configure the exact URL recorded
+as `origin` and an existing branch tracking the same branch on that remote.
+The optional `auth_file` holds one HTTP authorization value beginning with
+`Bearer ` or `Basic `. Use a repository-scoped token with minimal permissions.
+Keep this file outside all browsable roots, owned by the bot user and readable
+only by that user (mode `0600`). Never put a credential in the URL or config.
+Git uses the host trust store and refuses redirects. No user Git configuration,
+credential helpers, local hooks or inherited proxy settings are used.
+
+Both actions fetch remote objects for review without changing the local branch
+or publishing commits. Review the project, destination, branch, commit IDs
+and subjects before confirming. The preview does not inspect the file contents.
+Only synchronize commits you have reviewed and trust. Use a terminal to review
+larger updates (over 20 commits), divergence, submodules, links, additional
+remotes or custom repository settings. Keep the checkout clean and avoid
+concurrent edits while syncing. Ductor checks both branch tips again and allows
+only fast-forward updates. After an interrupted operation, check both branches
+before retrying.
+
+### `personas` and `persona_prompt`
+
+An optional [Claude persona catalogue](modules/personas.md) maps operator-approved
+names to instructions. Set `persona_prompt` to `true` to ask before the first
+ordinary Claude request in each conversation. Both settings require Telegram
+operator mode. Restart after changing them.
+
+### `project_picker_enabled`
+
+Enable this optional setting alongside [Telegram operator mode](modules/operators.md)
+and `project_roots` on a host installation. Add trusted, absolute directories
+under short descriptive labels such as `backend`. Labels may contain letters,
+numbers, spaces, dots, underscores and hyphens, up to 48 characters. They are
+visible to everyone in the group. Symlinked paths are excluded. Only add
+repositories whose code and CLI settings you trust with the bot's permissions.
+
+An allowed forum topic uses its exact chat and topic mapping if configured.
+Otherwise the first ordinary request opens a project picker. Topic names never
+select a project in this mode. The bot holds the latest request in memory for
+two minutes. Only the operator who requested the menu can choose. The request
+then runs once. Opening `/repo` or `/folder` replaces any pending request and
+lets the operator switch projects without starting a turn.
+
+Choices persist under `config/topic_projects/` by numeric chat and topic ID.
+Changing directories starts fresh provider sessions only for that topic. If
+a directory moves, becomes unavailable or is removed from the catalogue,
+select again. The shared workspace is also an explicit choice. General, private
+chats and managed guest groups never receive a project binding. Restart after
+changing `project_picker_enabled`.
 
 ## `MatrixConfig`
 
@@ -184,7 +315,7 @@ Notes:
 | `gemini` | `list[str]` | `[]` | Extra args appended to Gemini CLI command |
 | `antigravity` | `list[str]` | `[]` | Extra args appended to Antigravity (`agy`) CLI command |
 | `grok` | `list[str]` | `[]` | Extra args appended to Grok Build (`grok`) CLI command |
-| `pi` | `list[str]` | `[]` | Extra args appended to the Pi coding-agent (`pi`) CLI command |
+| `opencode` | `list[str]` | `[]` | Extra args appended to opencode CLI command |
 
 Used by `CLIServiceConfig` for main-chat calls.
 
@@ -238,6 +369,8 @@ Implementation status note:
 | `max_parallel` | `int` | `5` | Max concurrent running tasks per chat in `TaskHub` |
 | `timeout_seconds` | `float` | `3600.0` | Timeout per delegated task run |
 | `finished_retention_hours` | `int` | `168` | Age limit for finished task history (done/failed/cancelled); `0` disables age pruning |
+| `progress_updates` | `bool` | `false` | Show a single temporary progress message per private Telegram chat and topic in Telegram-only installations. Includes the running task count and age of the oldest task. Prompts, tool output and worker responses stay private. |
+| `progress_interval_seconds` | `int` | `30` | Refresh interval and minimum task age in seconds (10–3,600). Ductor removes the status message after work stops. |
 | `finished_keep_last` | `int` | `100` | Max finished tasks kept (newest first); `0` disables count pruning. Age and count are independent limits |
 
 ## `CronDeliveryRetryConfig`
@@ -323,6 +456,8 @@ Behavior notes:
 | `image_name` | `str` | `"ductor-sandbox"` | Docker image name |
 | `container_name` | `str` | `"ductor-sandbox"` | Docker container name |
 | `auto_build` | `bool` | `true` | Build image automatically when missing |
+| `mount_opencode_home` | `bool` | `false` | Share existing OpenCode config and data directories with the sandbox, including credentials. |
+| `mount_grok_home` | `bool` | `false` | Share the existing host Grok login directory with the container. |
 | `mount_host_cache` | `bool` | `false` | Mount host `~/.cache` into container (see below) |
 | `mounts` | `list[str]` | `[]` | Extra host directories mounted into sandbox (`/mnt/...`) |
 | `extras` | `list[str]` | `[]` | Optional AI/ML package IDs to install in the Docker image (see below) |
@@ -445,13 +580,27 @@ Runtime behavior:
 - implemented as a normal message hook, not as a background observer
 - complements the always-on `MAINMEMORY_REMINDER` hook rather than replacing it
 
+## `MemoryGuardConfig`
+
+Ductor checks `MAINMEMORY.md` on each fresh chat session, including sessions
+that never reach a provider compaction boundary. Once the file exceeds
+`warn_bytes` (default 65,536), Ductor logs a warning and privately notifies
+the first Telegram operator (or first user in `allowed_user_ids` when no
+operators are configured) at most once per agent every
+24 hours. Only the file size is included. The timestamp is saved in
+`memory_warning.json` across restarts.
+
+Set `max_inject_bytes` to cap the UTF-8 copy sent to the CLI. The original
+file and `/memory` remain intact. Zero disables each limit independently.
+By default the copy is unlimited. Restart Ductor after changing these values.
+
 ## `MemoryCompactionConfig`
 
 | Field | Type | Default | Notes |
 |---|---|---|---|
 | `enabled` | `bool` | `true` | Enables LLM-driven compaction after a flush when file size threshold is exceeded |
-| `trigger_lines` | `int` | `70` | `MAINMEMORY.md` line-count threshold that makes compaction eligible |
-| `target_lines` | `int` | `40` | Target post-compaction size used in the prompt template |
+| `trigger_lines` | `int` | `70` | `MAINMEMORY.md` line-count threshold, excluding synchronized shared knowledge |
+| `target_lines` | `int` | `40` | Target number of agent-owned lines in the default compaction prompt |
 | `preserve_recency_days` | `int` | `14` | Recent entries to preserve verbatim during compaction |
 | `prompt` | `str` | default prompt template | Formatted at runtime with `target_lines` and `preserve_days` |
 
@@ -570,23 +719,27 @@ Runtime note (`Orchestrator._start_api_server` + `ApiServer._authenticate`):
 | `codex` | `bool` | `true` | Include `~/.codex/skills` (or `$CODEX_HOME/skills`) in cross-tool sync |
 | `gemini` | `bool` | `true` | Include `~/.gemini/skills` in cross-tool sync |
 | `grok` | `bool` | `true` | Include `~/.grok/skills` in cross-tool sync |
-| `pi` | `bool` | `true` | Include `~/.pi/agent/skills` (or `$PI_CODING_AGENT_DIR/skills`) in cross-tool sync |
+| `opencode` | `bool` | `true` | Include `~/.config/opencode/skills` in cross-tool sync |
 
 Toggles are read live from `config.json` on each skill-sync tick (independent of `ConfigReloader`), so changes take effect within one sync interval without restart. A disabled provider is dropped from the sync, so its skill dir is neither linked into nor used as a source; existing ductor-created links are not actively removed (cleared on shutdown cleanup or manually).
 
 ## Runtime hot-reload (`config_reload.py`)
 
-`Orchestrator.create()` starts `ConfigReloader`, which polls `config.json` every 5 seconds, validates it with `AgentConfig`, diffs top-level fields, and applies safe changes without restart.
+`Orchestrator.create()` starts `ConfigReloader`, which polls `config.json` content every 5 seconds, validates it with `AgentConfig`, diffs top-level fields, and applies safe changes without restart. Content comparison avoids missing rapid or equal-size rewrites on filesystems with coarse timestamp updates.
 
-Hot-reloadable top-level fields:
+When entering, using or leaving operator mode, a restart-required edit defers
+the entire update. Restart after any change to operators, users, guest topics,
+groups or restricted features. Check [reload behavior](modules/config_reload.md).
+
+The following fields can otherwise take effect at runtime.
 
 - `model`, `provider`, `reasoning_effort`
 - `cli_timeout`, `max_budget_usd`, `max_turns`, `max_session_messages`
 - `idle_timeout_minutes`, `session_age_warning_hours`, `daily_reset_hour`, `daily_reset_enabled`
 - `permission_mode`, `file_access`, `user_timezone`
 - `streaming`, `heartbeat`, `cleanup`, `cli_parameters`, `scene`, `image`, `language`
-- `project_roots` (per-topic working-dir overrides take effect on the next turn)
-- `allowed_user_ids`, `allowed_group_ids`, `group_mention_only`
+- `cli_cwd` and `project_roots` (working directory changes apply on the next turn)
+- `allowed_user_ids`, `allowed_group_ids`, `group_mention_only`, `group_quiet`, `group_media_error_notify`
 
 Current non-hot fields that often surprise people:
 
@@ -616,18 +769,17 @@ Restart classification is computed from `AgentConfig` top-level schema fields.
 - Gemini aliases are hardcoded: `auto`, `pro`, `flash`, `flash-lite`.
 - Runtime Gemini models are discovered from local Gemini CLI files at startup.
 - Antigravity has a built-in `antigravity-default` model and runtime model display names discovered from `agy models`.
-  The Telegram `/model` selector currently exposes only `antigravity-default`
-  because `agy` model selection is not reliable there; discovered display names
-  are still known to directives and API provider metadata.
+  The Telegram model picker includes the default and discovered names.
+- Oh My Pi uses configured `omp-` aliases. The full model selector goes only to the OMP executable.
 - Grok Build models have a hardcoded fallback list (`grok-4.5`, `grok-composer-2.5-fast`) and refresh from `grok models` at startup (discovery order preserved). The Telegram `/model` selector shows the discovery-ordered IDs via `get_grok_models_ordered()`.
-- Pi models are discovered from `pi --offline --list-models` and stored as `pi/<pi-provider>/<model>` (for example `pi/opencode-go/deepseek-v4.1-flash`). The `/model` PI entry lists all authenticated Pi providers; labels omit the `pi/` prefix. Credentials come from `~/.pi/agent/auth.json` or Pi provider environment variables.
-- `/model` is a provider-first browser: the model list is paginated, and search matches IDs, display names, and descriptions. Use the `Search` button (type the keyword in the next message) or `/model <provider> <keyword>` directly.
+- OpenCode model IDs always take the `<provider>/<model>` form and depend on the providers configured in opencode; they refresh from `opencode models` at startup. There is no hardcoded fallback list.
 - Provider resolution (`provider_for(model_id)`):
   - Claude when in `CLAUDE_MODELS` or when model looks like `claude-*`,
   - Gemini when in aliases/discovered set or when model looks like `gemini-*`/`auto-gemini-*`,
   - Antigravity when in the built-in/discovered set or when model looks like `antigravity-*`,
   - Grok when in `GROK_MODELS`/discovered set or when model looks like `grok-*`,
-  - Pi when the ID starts with `pi/` or matches a discovered `<pi-provider>/<model>` ID,
+  - OpenCode when the model ID contains a `/` (the `<provider>/<model>` separator, which no other provider uses),
+  - configured OMP aliases when routed through the service,
   - otherwise Codex.
 
 ## Timezone Resolution
@@ -645,7 +797,7 @@ Returns `ZoneInfo` when available, otherwise a UTC tzinfo fallback object with `
 
 ## `reasoning_effort`
 
-UI values: `low`, `medium`, `high`, `xhigh` (Codex and Claude); Claude additionally supports `max`. Grok Build accepts a wider headless set (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) applied via `--reasoning-effort`. Pi accepts the same wide set and maps ductor `none` to Pi `off` via `--thinking`.
+UI values: `low`, `medium`, `high`, `xhigh` (Codex and Claude); Claude additionally supports `max`. Grok Build accepts a wider headless set (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) applied via `--reasoning-effort`.
 
 Effort is resolved **per session**: each forum topic can run at its own effort
 (`/effort` or the `/model` thinking-level step), the main chat / DM sets the
@@ -669,8 +821,6 @@ Behavior:
 - startup load is forced refresh (`force_refresh=True`),
 - checked hourly in background,
 - `load_or_refresh()` uses cache if `<24h` old, otherwise re-discovers via Codex app server,
-- every custom provider with a `model_catalog_url` in `~/.codex/config.toml` is collected; model IDs become `codex/<provider>/<model>`, and selecting one passes `-c model_provider=<provider>` to Codex,
-- if custom catalogs are unavailable, the app-server path is used,
 - consumed by `/model` wizard, `resolve_cli_config()` for cron/webhook validation, and `/diagnose` output.
 
 ## Gemini Model Cache
@@ -694,8 +844,7 @@ Behavior:
 - startup load uses cached data when fresh and refreshes only when stale/missing,
 - refreshed hourly in background,
 - refresh callback updates runtime Antigravity model registry (`set_antigravity_models(...)`) used by directives and API provider metadata.
-- the Telegram `/model` selector intentionally offers only `antigravity-default`
-  and displays the current `agy` model-selection limitation.
+- the Telegram picker shows the default and discovered models. See [AGY requirements](modules/cli.md#antigravity).
 
 ## Grok Model Cache
 
@@ -708,9 +857,21 @@ Behavior:
 - refreshed hourly in background,
 - refresh callback updates the runtime Grok model registry (`set_grok_models(...)`), preserving discovery order for the `/model` selector.
 
+## OpenCode Model Cache
+
+Path: `~/.ductor/config/opencode_models.json` (per-agent home).
+
+Behavior:
+
+- loaded at orchestrator startup (`OpencodeCacheObserver.start()`),
+- startup load uses cached data when fresh and refreshes only when stale/missing,
+- refreshed hourly in background,
+- refresh callback updates the runtime opencode model registry (`set_opencode_models(...)`), preserving discovery order for the `/model` selector,
+- no hardcoded fallback list: available models depend on the providers configured in opencode.
+
 ## Model-cache observer gating
 
-The Gemini, Antigravity, Grok, Pi, and Codex cache observers are only created for providers found by the startup auth detection (`installed_providers`), which is fallback-aware (e.g. finds a Gemini CLI under NVM that a plain PATH lookup would miss). A provider whose CLI is not detected gets no cache observer at all.
+The Gemini, Antigravity, Grok, OpenCode, and Codex cache observers are only created for providers found by the startup auth detection (`installed_providers`), which is fallback-aware (e.g. finds a Gemini CLI under NVM that a plain PATH lookup would miss). A provider whose CLI is not detected gets no cache observer at all.
 
 ## `agents.json` (Multi-Agent Registry)
 
@@ -729,7 +890,7 @@ Managed via:
 
 | Field | Type | Required | Default | Notes |
 |---|---|---|---|---|
-| `name` | `str` | yes | | Unique lowercase identifier |
+| `name` | `str` | yes | | Unique portable directory name. Avoid reserved names, separators, trailing dots and leading or trailing spaces |
 | `transport` | `str` | no | `"telegram"` | `"telegram"` or `"matrix"` |
 | `telegram_token` | `str` | conditional | | Required when `transport=telegram` |
 | `matrix` | `MatrixConfig` | conditional | | Required when `transport=matrix` |
@@ -817,14 +978,14 @@ Notes:
 
 ### `agents.json` watcher behavior
 
-`AgentSupervisor` watches `agents.json` (mtime poll every 5s):
+The supervisor monitors the registry. New entries start an agent and
+removed entries stop it. Changes to transport identity or access lists
+require the affected agent to restart. Invalid configurations can stop an
+agent. Check the registry and [supervisor logs](modules/supervisor.md).
 
-- new entry -> start sub-agent
-- removed entry -> stop sub-agent
-- restart triggers for running agents:
-  - `transport` changed
-  - Telegram identity changed (`telegram_token`)
-  - Matrix identity changed (`matrix.homeserver` or `matrix.user_id`)
-- other field changes currently do not auto-restart running agents
+Sub-agents cannot inherit the main bot's list of messaging accounts,
+file management, Git grants, persona catalogue, Claude account picker or
+guest topics. With operator mode enabled, use Telegram only, a nonempty
+subset of the main operator IDs and no reserved guest groups.
 
-For non-token field updates on a running agent, use `/agent_restart <name>` (or restart the bot) to apply them immediately.
+[Documentation home](README.md)

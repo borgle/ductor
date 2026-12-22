@@ -3,7 +3,35 @@
 
 # -- Управление сессиями -------------------------------------------------------
 
+[persona]
+label = "Роль Claude"
+choose = "Выберите роль Claude для этого разговора."
+none = "Без роли"
+selected = "Роль Claude в этом разговоре: {name}."
+failed = "Не удалось сохранить выбор. Откройте /persona снова."
+
+[setup]
+busy = "Агент занят. Повторите попытку позже."
+expired = "Время выбора истекло. Откройте меню снова."
+
+[project]
+label = "Проект темы"
+choose = "Выберите проект для этой темы. При смене папки начнутся новые сеансы всех провайдеров."
+workspace = "Общее рабочее пространство"
+failed = "Проект недоступен. Выберите другой через /repo."
+selected = "Проект этой темы: {name}."
+
+[managed_topic]
+unavailable = "Тема временно недоступна. Попробуйте позже."
+
+[account]
+current = "Текущий аккаунт Claude: {alias}. Выберите аккаунт для следующих запросов основного бота."
+selected = "Новые запросы Claude будут использовать {alias}."
+expired = "Время выбора истекло. Откройте /account снова."
+failed = "Не удалось переключить аккаунт. Проверьте профиль и авторизацию на сервере."
+
 [session]
+model_unavailable = "Модель {model} недоступна для этой учётной записи Codex. Выберите другую с помощью /model. Сессия сохранена."
 error_header = "**Ошибка сессии**"
 error_body = """\
 [{model}] Что-то пошло не так.
@@ -95,6 +123,7 @@ interrupted_body = "Задача была прервана при перезап
 # -- Память --------------------------------------------------------------------
 
 [memory]
+size_warning = "Размер MAINMEMORY.md достиг {size} байт. Попробуйте сократить старые записи."
 header = "**Основная память**"
 empty = "Пусто. Агент будет накапливать память по мере общения."
 empty_tip = "*Совет: попроси агента что-нибудь «запомнить», чтобы начать.*"
@@ -232,19 +261,26 @@ resume_msg_other = "сообщений"
 
 no_auth = "Не найдено ни одного авторизованного провайдера.\nВыполни `claude auth`, `codex auth` или авторизуйся в `gemini`."
 pick_provider = "Выбери провайдера:"
-pick_underlying = "Выбери провайдера {provider}:"
-underlying_line = "Провайдер: `{underlying}`"
 select_claude = "Выбери модель Claude:"
 select_gemini = "Выбери модель Gemini:"
 select_codex = "Выбери модель Codex:"
 select_antigravity = "Выбери модель Antigravity:"
 select_grok = "Выбери модель Grok Build:"
-select_pi = "Выбери модель Pi:"
+select_opencode = "Выбери модель OpenCode:"
+select_omp = "Выбери модель Oh My Pi:"
 no_codex = "Нет доступных моделей Codex."
 no_gemini = "Модели Gemini не обнаружены в локальных файлах CLI."
+no_opencode = "Модели OpenCode ещё не обнаружены."
 thinking_level = "Уровень reasoning для {model}:"
 unknown_action = "Неизвестное действие."
 btn_back = "<< Назад"
+switched_while_busy = "**Модель переключена.** Текущий процесс ещё работает — новая модель применится к следующему сообщению."
+
+# -- Cron-задачи ---------------------------------------------------------------
+
+pick_underlying = "Выбери провайдера {provider}:"
+underlying_line = "Провайдер: `{underlying}`"
+select_pi = "Выбери модель Pi:"
 btn_all_models = "Все модели"
 page_indicator = "Страница {page}/{total}"
 filter_indicator = "Фильтр: `{query}` — найдено: {count}"
@@ -256,32 +292,6 @@ btn_search = "Поиск"
 btn_clear = "Сбросить фильтр"
 btn_cancel = "Отмена"
 search_prompt = "Введи ключевое слово для фильтрации моделей {provider}.\nИли используй `/model {provider} <слово>`."
-switched_while_busy = "**Модель переключена.** Текущий процесс ещё работает — новая модель применится к следующему сообщению."
-
-# -- Cron-задачи ---------------------------------------------------------------
-
-[cli]
-header = "**Версии CLI провайдеров**"
-line_not_installed = "{label}: не установлен"
-line_installable = "{label}: не установлен (нажми «Установить»)"
-line_update = "{label}: {current} -> {latest} доступно"
-line_current = "{label}: {version} (последняя)"
-line_unknown_latest = "{label}: {version}"
-tap_hint = "Нажми на CLI, чтобы установить или обновить. `Refresh` проверит снова."
-btn_not_installed = "{label} — не установлен"
-btn_install = "Установить {label}"
-btn_update = "{label} {current} ⬆ {latest}"
-btn_current = "{label} {version}"
-btn_refresh = "Обновить"
-unknown_provider = "Неизвестный CLI провайдера: {provider}"
-not_installed = "{label} не установлен."
-manual = "{label}: автоматическая установка/обновление не поддерживается. {hint}"
-no_update = "{label} уже использует {version}."
-installed = "{label} {version} установлен."
-upgraded = "{label} обновлён до {version}."
-unknown_action = "Неизвестное действие."
-
-usage = "Использование: `/cli [list|install|upgrade|refresh] [provider]`"
 [cron]
 header = "**Запланированные задачи**"
 empty = "Cron-задачи не настроены."
@@ -303,21 +313,47 @@ all_disabled = "Все cron-задачи отключены."
 already_enabled = "Все cron-задачи уже были включены."
 already_disabled = "Все cron-задачи уже были отключены."
 toggled = "'{title}' {state}."
+state_enabled = "включён"
+state_disabled = "выключен"
+last_run = " | последний: {status}"
+delivery_failed = " (доставка не удалась)"
 list_changed = "Список cron-задач изменился. Попробуй ещё раз."
 unknown_action = "Неизвестное действие. Список cron-задач обновлён."
 
 # -- Приветствие (Telegram) ----------------------------------------------------
 
-[welcome]
-header = "**Добро пожаловать в ductor.dev{name}!**"
-tagline = """\
-Деплой из кармана. Автоматизация с дивана.
-Claude Code, Codex и Gemini — прямо из Telegram."""
-hint_model = "/model — сменить модель"
-hint_info = "/info — документация"
-hint_help = "/help — все команды"
+[skills]
+help = "Локальные навыки"
+available = "Локальные навыки · {count}"
+local = "Выберите группу. Встроенные навыки CLI не показаны."
+copy = "Нажмите на команду, чтобы скопировать. Вставьте её, добавьте запрос и отправьте."
+manual = "Только вручную"
+empty = "Локальные навыки не найдены."
+unknown = "Навык не найден."
 
-no_auth = "CLI ещё не авторизован. Выполни `claude auth`, `codex auth` или авторизуйся в `gemini`."
+[menu]
+skills = "Навыки"
+account = "Аккаунт Claude"
+info = "Информация"
+home = "Меню"
+open = "Открыть меню"
+model = "Модель"
+effort = "Размышление"
+showfiles = "Файлы"
+status = "Статус"
+sessions = "Сессии"
+tasks = "Задачи"
+cron = "Расписание"
+help = "Помощь"
+close = "Закрыть"
+start = "Приветствие"
+where = "Список групп"
+leave = "Покинуть группу"
+
+[welcome]
+header = "**Добро пожаловать в ductor{name}!**"
+tagline = "Опиши задачу в чате. В /menu можно выбрать модель, открыть файлы или проверить ход работы."
+no_auth = "Войди в поддерживаемую CLI на сервере и снова отправь /start."
 auth_line = "{providers} авторизован.\nМодель: **{model}**"
 
 btn_know = "Давай познакомимся!"
@@ -325,7 +361,7 @@ btn_system = "Осмотри систему!"
 btn_who = "Кто ты? Кто я?"
 
 prompt_know = """\
-Привет, я только что настроил ductor.dev и хочу, чтобы ты меня узнал. \
+Привет, я только что настроил ductor и хочу, чтобы ты меня узнал. \
 Спроси всё, что нужно для хорошей совместной работы — \
 моё имя, чем занимаюсь, над чем работаю, как предпочитаю общаться. \
 Сохрани всё в свою память."""
@@ -340,9 +376,9 @@ prompt_who = """\
 # -- Информация ----------------------------------------------------------------
 
 [info]
-header = "**ductor.dev**"
+header = "**ductor**"
 version = "Версия: `{version}`"
-telegram_description = "ИИ-агенты для кода (Claude, Codex, Gemini) в Telegram.\nИменованные сессии, постоянная память, cron-задачи, вебхуки, стриминг."
+telegram_description = "Claude Code, Codex, Gemini, Antigravity и Grok Build в Telegram. В /menu можно управлять чатами, файлами и задачами по расписанию."
 matrix_description = "ИИ-агенты для кода (Claude, Codex, Gemini) в Matrix.\nИменованные сессии, постоянная память, cron-задачи, вебхуки, стриминг."
 slack_description = "ИИ-агенты для кода (Claude, Codex, Gemini) в Slack.\nИменованные сессии, постоянная память, cron-задачи, вебхуки, стриминг."
 
@@ -412,6 +448,7 @@ topic_reset = "Новая сессия для **{name}** ({provider})."
 # -- Транспорт -----------------------------------------------------------------
 
 [telegram]
+download_failed = "Не удалось скачать файл."
 group_rejected = "Этот бот не авторизован для этой группы."
 channel_not_whitelisted = "Этот канал не в списке разрешённых, я покидаю его."
 where_header = "**Где**"
@@ -448,27 +485,47 @@ claude_single = "`/session <промпт>` — на Claude"
 claude_model = "`/session @opus <промпт>` — конкретная модель"
 codex_single = "`/session <промпт>` — на Codex"
 grok_single = "`/session <промпт>` — на Grok Build"
+opencode_single = "`/session <промпт>` — на OpenCode"
+omp_single = "`/session <промпт>` — на Oh My Pi"
 gemini_single = "`/session <промпт>` — на Gemini"
 gemini_model = "`/session @flash <промпт>` — конкретная модель"
 grok_model = "`/session @grok-4.5 <промпт>` — конкретная модель"
 claude_multi = "`/session @opus <промпт>` — Claude (opus)"
 codex_multi = "`/session @codex <промпт>` — Codex"
 grok_multi = "`/session @grok <промпт>` — Grok Build"
-pi_single = "`/session <prompt>` — работает на Pi"
-pi_model = "`/session @pi <model> <prompt>` — конкретная модель"
-pi_multi = "`/session @pi <prompt>` — Pi"
+opencode_multi = "`/session @opencode <промпт>` — OpenCode"
+omp_multi = "`/session @omp <промпт>` — Oh My Pi"
 gemini_multi = "`/session @flash <промпт>` — Gemini (flash)"
 explicit = "`/session @provider model <промпт>` — явно"
 
 # -- Файловый браузер ----------------------------------------------------------
 
+pi_single = "`/session <prompt>` — работает на Pi"
+pi_model = "`/session @pi <model> <prompt>` — конкретная модель"
+pi_multi = "`/session @pi <prompt>` — Pi"
 [file_browser]
 header = "**Файловый браузер**"
 directory_not_found = "Каталог не найден."
 empty = "(пусто)"
 btn_back = "<< Назад"
-btn_request_files = "Пришли мне файл из этой папки"
-file_request_prompt = "Перечисли все файлы в {dir}/ и отправь мне тот, который попрошу. Используй file-теги для доставки."
+home = "Домой"
+projects = "Проекты"
+files = "Файлы"
+upload = "Загрузить сюда"
+download = "Скачать"
+manage = "Управление"
+mkdir = "Новая папка"
+rename = "Переименовать"
+move = "Переместить"
+copy = "Копировать"
+paste = "Вставить сюда"
+trash = "В корзину"
+confirm = "Подтвердить"
+cancel = "Отмена"
+complete = "Готово."
+unavailable = "Недоступно или изменено. Откройте /files ещё раз и проверьте настройки проекта."
+reply_name = "Ответьте на это сообщение новым именем."
+reply_upload = "Ответьте на это сообщение одним документом (до 10 МиБ)."
 
 # Вариант для Matrix
 matrix_header = "**Файлы рабочего пространства**"
@@ -488,6 +545,7 @@ skipped = "Обновление пропущено."
 already_in_progress = "Обновление уже идёт. Подожди."
 in_progress = "Обновление до {version}..."
 verification_failed = "Не удалось подтвердить новую версию (всё ещё {version}) после автоматического повтора.{details}"
+import_failed = "Новая версия не прошла проверку запуска. Бот продолжает работать. Проверьте установку перед перезапуском."
 restarting = "Бот перезапускается..."
 no_changelog = "Changelog для v{version} не найден."
 changelog_header = "**Changelog v{version}**"
@@ -500,3 +558,25 @@ async_task_received = "📥 **Async-задача получена** от `{sende
 [effort]
 select = "Выберите уровень рассуждения для {model}:"
 unsupported = "Уровень рассуждения недоступен для провайдера `{provider}`."
+
+[cli]
+header = "**Версии CLI провайдеров**"
+line_not_installed = "{label}: не установлен"
+line_installable = "{label}: не установлен (нажми «Установить»)"
+line_update = "{label}: {current} -> {latest} доступно"
+line_current = "{label}: {version} (последняя)"
+line_unknown_latest = "{label}: {version}"
+tap_hint = "Нажми на CLI, чтобы установить или обновить. `Refresh` проверит снова."
+btn_not_installed = "{label} — не установлен"
+btn_install = "Установить {label}"
+btn_update = "{label} {current} ⬆ {latest}"
+btn_current = "{label} {version}"
+btn_refresh = "Обновить"
+unknown_provider = "Неизвестный CLI провайдера: {provider}"
+not_installed = "{label} не установлен."
+manual = "{label}: автоматическая установка/обновление не поддерживается. {hint}"
+no_update = "{label} уже использует {version}."
+installed = "{label} {version} установлен."
+upgraded = "{label} обновлён до {version}."
+unknown_action = "Неизвестное действие."
+usage = "Использование: `/cli [list|install|upgrade|refresh] [provider]`"

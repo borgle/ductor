@@ -27,6 +27,8 @@ from typing import TYPE_CHECKING
 
 from ductor_bot.cli.types import AgentRequest
 from ductor_bot.errors import CLIError
+from ductor_bot.multiagent.shared_knowledge import agent_memory_line_count
+from ductor_bot.workspace.anchor import anchor_workspace_paths
 from ductor_bot.workspace.loader import read_mainmemory
 
 if TYPE_CHECKING:
@@ -93,7 +95,7 @@ class MemoryFlusher:
         if not self._compaction.enabled:
             return False
         content = read_mainmemory(self._paths)
-        line_count = len(content.splitlines())
+        line_count = agent_memory_line_count(content)
         return line_count >= self._compaction.trigger_lines
 
     async def maybe_flush(self, key: SessionKey, session: SessionData) -> None:
@@ -113,11 +115,15 @@ class MemoryFlusher:
             return
 
         request = AgentRequest(
-            prompt=self._config.flush_prompt,
+            prompt=anchor_workspace_paths(
+                self._config.flush_prompt,
+                None if self._cli.docker_enabled else self._paths.workspace,
+            ),
             chat_id=key.chat_id,
             topic_id=key.topic_id,
             transport=key.transport,
             resume_session=session_id,
+            persona=session.persona,
             process_label="memory_flush",
         )
         logger.info("Memory flush firing chat=%d session=%s", key.chat_id, session_id[:8])
@@ -142,11 +148,14 @@ class MemoryFlusher:
 
         prompt = self._render_compact_prompt()
         request = AgentRequest(
-            prompt=prompt,
+            prompt=anchor_workspace_paths(
+                prompt, None if self._cli.docker_enabled else self._paths.workspace
+            ),
             chat_id=key.chat_id,
             topic_id=key.topic_id,
             transport=key.transport,
             resume_session=session_id,
+            persona=session.persona,
             process_label="memory_compact",
         )
         logger.info(

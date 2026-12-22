@@ -63,13 +63,7 @@ async def cmd_status(orch: Orchestrator, key: SessionKey, _text: str) -> Orchest
 
 
 async def cmd_model(orch: Orchestrator, key: SessionKey, text: str) -> OrchestratorResult:
-    """Handle ``/model [provider] [keyword|model]``.
-
-    ``/model`` opens the provider picker. ``/model <provider>`` opens that
-    provider's paginated model browser, and ``/model <provider> <keyword>``
-    filters it. Any other single argument is still treated as a model ID so
-    ``/model sonnet`` and arbitrary custom IDs keep working.
-    """
+    """Handle ``/model [provider] [keyword|model]``."""
     logger.info("Model requested")
     parts = text.split(None, 1)
     if len(parts) < 2 or not parts[1].strip():
@@ -78,14 +72,10 @@ async def cmd_model(orch: Orchestrator, key: SessionKey, text: str) -> Orchestra
 
     argument = parts[1].strip()
     provider, _, query = argument.partition(" ")
-    provider = provider.casefold()
-    if provider in PROVIDERS:
-        resp = await show_provider_models(orch, key, provider, query=query.strip())
+    if provider.casefold() in PROVIDERS:
+        resp = await show_provider_models(orch, key, provider.casefold(), query=query.strip())
         return OrchestratorResult(text=resp.text, buttons=resp.buttons)
 
-    # Not a provider: keep the historical behavior and treat the whole
-    # argument as a model ID (including custom IDs that happen to contain
-    # spaces).
     result_text = await switch_model(orch, key, argument)
     return OrchestratorResult(text=result_text)
 
@@ -373,7 +363,11 @@ def _status_effort_suffix(orch: Orchestrator, model_name: str, effort: str) -> s
     global default) so /status reflects what the next turn actually uses.
     """
     provider = orch.models.provider_for(model_name)
-    if provider in ("codex", "claude", "grok", "pi") and effort and effort != "default":
+    if (
+        provider in ("codex", "claude", "grok", "omp", "antigravity", "pi")
+        and effort
+        and effort != "default"
+    ):
         return f"\n{t('status.effort_line', effort=effort)}"
     return ""
 
@@ -419,7 +413,7 @@ async def _build_status(orch: Orchestrator, key: SessionKey) -> str:
             bg_lines.append(f"  `{bg_t.task_id}` {bg_t.prompt[:40]}... ({age:.0f}s)")
         bg_block = "\n".join(bg_lines)
 
-    auth = await asyncio.to_thread(check_all_auth)
+    auth = await asyncio.to_thread(check_all_auth, orch.config.claude_account_dir)
     auth_lines: list[str] = []
     for provider, result in auth.items():
         age_label = f" ({result.age_human})" if result.age_human else ""

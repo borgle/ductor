@@ -22,6 +22,7 @@ def _make_service(**overrides: Any) -> CLIService:
         max_budget_usd=overrides.pop("max_budget_usd", None),
         permission_mode=overrides.pop("permission_mode", "bypassPermissions"),
         docker_container=overrides.pop("docker_container", ""),
+        codex_local_models=overrides.pop("codex_local_models", ()),
     )
     models = ModelRegistry()
 
@@ -31,6 +32,20 @@ def _make_service(**overrides: Any) -> CLIService:
         available_providers=frozenset({"claude"}),
         process_registry=ProcessRegistry(),
     )
+
+
+def test_local_codex_alias_resolves_at_cli_boundary() -> None:
+    service = _make_service(
+        provider="codex",
+        default_model="local-dev",
+        codex_local_models=(("local-dev", "lab/llama:8b"),),
+    )
+    with patch("ductor_bot.cli.service.create_cli") as factory:
+        service._make_cli(AgentRequest(prompt="hello", effort_override="high"))
+    cfg = factory.call_args.args[0]
+    assert cfg.provider == "codex"
+    assert cfg.model == "lab/llama:8b"
+    assert not cfg.reasoning_effort
 
 
 async def test_execute_returns_agent_response() -> None:
@@ -331,3 +346,12 @@ def test_make_cli_no_override_leaves_append_prompt_untouched() -> None:
 def test_docker_enabled_property() -> None:
     assert _make_service().docker_enabled is False
     assert _make_service(docker_container="ductor-sandbox").docker_enabled is True
+
+
+def test_explicit_config_precedes_model_inference() -> None:
+    svc = _make_service(provider="codex", default_model="sonnet")
+    assert svc.resolve_provider(AgentRequest(prompt="hi", chat_id=1)) == ("codex", "sonnet")
+    explicit = AgentRequest(
+        prompt="hi", chat_id=1, provider_override="claude", model_override="sonnet"
+    )
+    assert svc.resolve_provider(explicit) == ("claude", "sonnet")

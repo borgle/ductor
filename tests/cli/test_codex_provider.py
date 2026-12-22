@@ -348,6 +348,14 @@ class TestBuildCommand:
         assert "resume" in cmd
         assert "--json" not in cmd
 
+    def test_resume_session_includes_cli_parameters(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        cli = _make_cli(monkeypatch, cli_parameters=["--disable", "plugins"])
+
+        cmd = cli._build_command("hello", resume_session="th-1")
+
+        separator = cmd.index("--")
+        assert cmd[separator - 2 : separator] == ["--disable", "plugins"]
+
     def test_prompt_composed_in_command(self, monkeypatch: pytest.MonkeyPatch) -> None:
         cli = _make_cli(monkeypatch, system_prompt="SYS", append_system_prompt="APPEND")
         cmd = cli._build_command("user msg")
@@ -1474,3 +1482,33 @@ class TestStreamingNonTextEventsNotAccumulated:
         assert result_events[0].result == "Result only"
         # No tool text leaked into accumulated result
         assert "command_execution" not in result_events[0].result
+
+
+async def test_hidden_codex_work_never_reaches_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    cli = _make_cli(monkeypatch)
+    events = [
+        ("completed", {"type": "agent_message", "text": "first draft"}),
+        ("completed", {"type": "file_change", "id": "a"}),
+        ("completed", {"type": "agent_message", "text": "second draft"}),
+        ("started", {"type": "collab_tool_call", "tool": "review", "id": "b"}),
+        ("completed", {"type": "agent_message", "text": "third draft"}),
+        ("started", {"type": "file_change", "id": "c"}),
+        ("completed", {"type": "agent_message", "text": "<thinking>private</thinking>answer"}),
+        ("completed", {"type": "file_change", "id": "c"}),
+    ]
+    lines = [json.dumps({"type": f"item.{event}", "item": item}) for event, item in events]
+    assert cli._parse_output("\n".join(lines).encode(), b"", 0).result == "answer"
+    proc = _make_streaming_process(lines, returncode=0)
+    with patch("ductor_bot.cli.executor.asyncio") as mock_asyncio:
+        mock_asyncio.timeout = asyncio.timeout
+        mock_asyncio.subprocess = asyncio.subprocess
+        mock_asyncio.create_subprocess_exec = AsyncMock(return_value=proc)
+        mock_asyncio.create_task = asyncio.ensure_future
+        streamed = await _collect_events(cli.send_streaming("hello"))
+    assert [event.text for event in streamed if isinstance(event, AssistantTextDelta)] == ["answer"]
+    assert [event.tool_name for event in streamed if isinstance(event, ToolUseEvent)] == [
+        "Edit",
+        "review",
+        "Edit",
+    ]
+    assert [event.result for event in streamed if isinstance(event, ResultEvent)] == ["answer"]

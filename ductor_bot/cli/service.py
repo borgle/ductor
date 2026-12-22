@@ -6,12 +6,14 @@ No retry/backoff, no circuit breaker, no dead letters.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
+from ductor_bot.cli._log_redact import redact_error_text
 from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.factory import create_cli
 from ductor_bot.cli.stream_events import (
@@ -45,6 +47,7 @@ class _StreamCallbacks:
         on_thinking: Callable[[str], Awaitable[None]] | None,
         on_tool: _ToolCallback | None,
         on_status: Callable[[str | None], Awaitable[None]] | None,
+        *,
         on_reasoning: Callable[[str], Awaitable[None]] | None = None,
         on_compact_boundary: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
@@ -110,29 +113,34 @@ class CLIServiceConfig:
     docker_container: str = ""
     claude_cli_parameters: tuple[str, ...] = ()
     codex_cli_parameters: tuple[str, ...] = ()
+    codex_local_models: tuple[tuple[str, str], ...] = ()
     gemini_cli_parameters: tuple[str, ...] = ()
     antigravity_cli_parameters: tuple[str, ...] = ()
     grok_cli_parameters: tuple[str, ...] = ()
+    opencode_cli_parameters: tuple[str, ...] = ()
     pi_cli_parameters: tuple[str, ...] = ()
+    omp_models: tuple[tuple[str, str], ...] = ()
+    omp_allow_tools: bool = False
     agent_name: str = "main"
     interagent_port: int = 8799
     # External transcription hooks (#66) — empty strings keep built-in strategies.
     transcribe_command: str = ""
     video_transcribe_command: str = ""
+    claude_account_dir: str | None = None
+    personas: tuple[tuple[str, str], ...] = ()
 
     def cli_parameters_for_provider(self, provider: str) -> list[str]:
         """Return CLI parameters for the given provider."""
-        if provider == "codex":
-            return list(self.codex_cli_parameters)
-        if provider == "gemini":
-            return list(self.gemini_cli_parameters)
-        if provider == "antigravity":
-            return list(self.antigravity_cli_parameters)
-        if provider == "grok":
-            return list(self.grok_cli_parameters)
-        if provider == "pi":
-            return list(self.pi_cli_parameters)
-        return list(self.claude_cli_parameters)
+        parameters = {
+            "codex": self.codex_cli_parameters,
+            "gemini": self.gemini_cli_parameters,
+            "antigravity": self.antigravity_cli_parameters,
+            "grok": self.grok_cli_parameters,
+            "opencode": self.opencode_cli_parameters,
+            "pi": self.pi_cli_parameters,
+            "omp": (),
+        }
+        return list(parameters.get(provider, self.claude_cli_parameters))
 
 
 class CLIService:
@@ -170,11 +178,17 @@ class CLIService:
 
     def update_default_model(self, model: str) -> None:
         """Update the default model after /model switch."""
-        self._config = replace(self._config, default_model=model)
+        self._config = replace(
+            self._config, default_model=model, provider=self._models.provider_for(model)
+        )
 
     def update_reasoning_effort(self, effort: str) -> None:
         """Update the default reasoning effort after wizard selection."""
         self._config = replace(self._config, reasoning_effort=effort)
+
+    def update_claude_account_dir(self, directory: str) -> None:
+        """Route new Claude launches to a verified account."""
+        self._config = replace(self._config, claude_account_dir=directory)
 
     def update_config(self, config: CLIServiceConfig) -> None:
         """Replace the full service config (used by config hot-reload)."""
@@ -220,6 +234,7 @@ class CLIService:
         on_thinking_delta: Callable[[str], Awaitable[None]] | None = None,
         on_tool_activity: _ToolCallback | None = None,
         on_system_status: Callable[[str | None], Awaitable[None]] | None = None,
+        *,
         on_reasoning_delta: Callable[[str], Awaitable[None]] | None = None,
         on_compact_boundary: Callable[[], Awaitable[None]] | None = None,
     ) -> AgentResponse:
@@ -240,8 +255,8 @@ class CLIService:
             on_thinking_delta,
             on_tool_activity,
             on_system_status,
-            on_reasoning_delta,
-            on_compact_boundary,
+            on_reasoning=on_reasoning_delta,
+            on_compact_boundary=on_compact_boundary,
         )
 
         try:
@@ -353,6 +368,8 @@ class CLIService:
             timed_out=resp.timed_out,
             duration_ms=resp.duration_ms,
             stream_fallback=True,
+            stderr=resp.stderr,
+            partial_output=resp.partial_output,
         )
 
     def resolve_provider(self, request: AgentRequest) -> tuple[str, str]:
@@ -360,7 +377,20 @@ class CLIService:
         if request.provider_override:
             return request.provider_override, request.model_override or ""
         model = request.model_override or self._config.default_model
-        return self._models.provider_for(model), model
+        return self._models.resolve_provider(
+            model, default_model=self._config.default_model, provider=self._config.provider
+        ), model
+
+    def _apply_persona(self, alias: str, params: list[str], append_prompt: str | None) -> str:
+        """Resolve identity and agent definitions exclusively from the operator catalogue."""
+        instruction = dict(self._config.personas).get(alias)
+        if instruction:
+            definition = {alias: {"description": f"Configured role {alias}", "prompt": instruction}}
+            params.extend(["--agents", json.dumps(definition), "--agent", alias])
+            identity = f"Active Claude Code persona: {alias}."
+        else:
+            identity = "No custom Claude Code persona is active."
+        return f"{append_prompt}\n\n{identity}" if append_prompt else identity
 
     def _make_cli(self, request: AgentRequest) -> BaseCLI:
         """Create a BaseCLI instance for the given request."""
@@ -368,6 +398,13 @@ class CLIService:
         # Per-turn effort: request override wins, else the service default
         # (mirrors model_override or default_model).
         effort = request.effort_override or self._config.reasoning_effort
+
+        if provider == "omp":
+            model = dict(self._config.omp_models).get(model, "")
+        if provider == "codex" and self._config.codex_local_models:
+            local = dict(self._config.codex_local_models).get(model)
+            if local:
+                model, effort = local, ""
 
         # Per-request working dir override (project_roots). Skipped in Docker
         # mode: docker_wrap maps cwd into the container via relative_to() and
@@ -391,10 +428,14 @@ class CLIService:
                 )
                 append_prompt = f"{append_prompt}\n\n{note}" if append_prompt else note
 
+        params = self._config.cli_parameters_for_provider(provider)
+        if provider == "claude" and self._config.personas and request.persona is not None:
+            append_prompt = self._apply_persona(request.persona, params, append_prompt)
         return create_cli(
             CLIConfig(
                 provider=provider,
                 working_dir=working_dir,
+                workspace=self._config.working_dir,
                 model=model,
                 system_prompt=request.system_prompt,
                 append_system_prompt=append_prompt,
@@ -403,13 +444,17 @@ class CLIService:
                 permission_mode=self._config.permission_mode,
                 reasoning_effort=effort,
                 gemini_api_key=self._config.gemini_api_key,
+                claude_account_dir=self._config.claude_account_dir
+                if provider == "claude"
+                else None,
                 docker_container=self._config.docker_container,
                 process_registry=self._process_registry,
                 chat_id=request.chat_id,
                 topic_id=request.topic_id,
                 transport=request.transport,
                 process_label=request.process_label,
-                cli_parameters=self._config.cli_parameters_for_provider(provider),
+                cli_parameters=params,
+                omp_allow_tools=self._config.omp_allow_tools,
                 agent_name=self._config.agent_name,
                 interagent_port=self._config.interagent_port,
                 transcribe_command=self._config.transcribe_command,
@@ -447,4 +492,6 @@ def _cli_response_to_agent_response(
         timed_out=resp.timed_out,
         duration_ms=resp.duration_ms,
         stream_fallback=stream_fallback,
+        stderr=redact_error_text(resp.stderr) if resp.is_error else "",
+        partial_output=resp.partial_output,
     )

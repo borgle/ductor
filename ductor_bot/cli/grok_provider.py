@@ -61,10 +61,7 @@ class GrokCLI(BaseCLI):
     def _find_cli() -> str:
         path = which("grok")
         if not path:
-            msg = (
-                "grok CLI not found on PATH. "
-                "Install via: curl -fsSL https://x.ai/cli/install.sh | bash"
-            )
+            msg = "grok CLI not found on PATH. See https://docs.x.ai/build/overview"
             raise FileNotFoundError(msg)
         return path
 
@@ -154,20 +151,20 @@ class GrokCLI(BaseCLI):
                 continue_session,
                 output_format="json",
             )
-            exec_cmd, use_cwd = docker_wrap(cmd, self._config, interactive=False)
-            _log_cmd(exec_cmd)
-            return await run_oneshot_subprocess(
-                config=self._config,
-                spec=SubprocessSpec(
-                    exec_cmd,
-                    use_cwd,
-                    prompt,
-                    timeout_seconds,
-                    timeout_controller,
-                ),
-                parse_output=_parse_response,
-                provider_label="Grok Build",
-            )
+            with docker_wrap(cmd, self._config, interactive=False) as (exec_cmd, use_cwd):
+                _log_cmd(exec_cmd)
+                return await run_oneshot_subprocess(
+                    config=self._config,
+                    spec=SubprocessSpec(
+                        exec_cmd,
+                        use_cwd,
+                        prompt,
+                        timeout_seconds,
+                        timeout_controller,
+                    ),
+                    parse_output=_parse_response,
+                    provider_label="Grok Build",
+                )
         finally:
             self._cleanup_prompt_files()
 
@@ -187,36 +184,36 @@ class GrokCLI(BaseCLI):
                 continue_session,
                 output_format="streaming-json",
             )
-            exec_cmd, use_cwd = docker_wrap(cmd, self._config, interactive=False)
-            _log_cmd(exec_cmd, streaming=True)
+            with docker_wrap(cmd, self._config, interactive=False) as (exec_cmd, use_cwd):
+                _log_cmd(exec_cmd, streaming=True)
 
-            accumulated: list[str] = []
-            saw_result = False
+                accumulated: list[str] = []
+                saw_result = False
 
-            async for event in run_streaming_subprocess(
-                config=self._config,
-                spec=SubprocessSpec(
-                    exec_cmd,
-                    use_cwd,
-                    prompt,
-                    timeout_seconds,
-                    timeout_controller,
-                ),
-                line_handler=_grok_line_handler,
-                provider_label="Grok Build",
-            ):
-                if isinstance(event, AssistantTextDelta) and event.text:
-                    accumulated.append(event.text)
-                out = event
-                if isinstance(event, ResultEvent):
-                    saw_result = True
-                    # Grok end events often omit the full text; fill from deltas.
-                    if not event.result and accumulated:
-                        out = event.model_copy(update={"result": "".join(accumulated)})
-                yield out
+                async for event in run_streaming_subprocess(
+                    config=self._config,
+                    spec=SubprocessSpec(
+                        exec_cmd,
+                        use_cwd,
+                        prompt,
+                        timeout_seconds,
+                        timeout_controller,
+                    ),
+                    line_handler=_grok_line_handler,
+                    provider_label="Grok Build",
+                ):
+                    if isinstance(event, AssistantTextDelta) and event.text:
+                        accumulated.append(event.text)
+                    out = event
+                    if isinstance(event, ResultEvent):
+                        saw_result = True
+                        # Grok end events often omit the full text; fill from deltas.
+                        if not event.result and accumulated:
+                            out = event.model_copy(update={"result": "".join(accumulated)})
+                    yield out
 
-            if not saw_result and accumulated:
-                yield ResultEvent(type="result", result="".join(accumulated), is_error=False)
+                if not saw_result and accumulated:
+                    yield ResultEvent(type="result", result="".join(accumulated), is_error=False)
         finally:
             self._cleanup_prompt_files()
 
@@ -230,7 +227,7 @@ async def _grok_line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
 def _log_cmd(cmd: list[str], *, streaming: bool = False) -> None:
     """Log the Grok CLI command with truncated long values (no redaction)."""
     kind = "stream cmd" if streaming else "cmd"
-    logger.info("Grok %s: %s", kind, format_cli_cmd(cmd, redact=False, opt_prefix="-"))
+    logger.info("Grok %s: %s", kind, format_cli_cmd(cmd, opt_prefix="-"))
 
 
 def _parse_response(stdout: bytes, stderr: bytes, returncode: int | None) -> CLIResponse:

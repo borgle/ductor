@@ -101,10 +101,6 @@ class PiCLI(BaseCLI):
         cmd.extend(cfg.cli_parameters)
         return cmd
 
-    def _docker_wrap(self, cmd: list[str]) -> tuple[list[str], str | None]:
-        """Keep stdin open for Dockerized Pi so the piped prompt reaches the CLI."""
-        return docker_wrap(cmd, self._config, interactive=True)
-
     async def send(
         self,
         prompt: str,
@@ -118,21 +114,21 @@ class PiCLI(BaseCLI):
             resume_session=resume_session,
             continue_session=continue_session,
         )
-        exec_cmd, use_cwd = self._docker_wrap(cmd)
-        _log_cmd(exec_cmd)
-        return await run_oneshot_subprocess(
-            config=self._config,
-            spec=SubprocessSpec(
-                exec_cmd,
-                use_cwd,
-                prompt,
-                timeout_seconds,
-                timeout_controller,
-                stdin_text=prompt,
-            ),
-            parse_output=self._parse_output,
-            provider_label="Pi",
-        )
+        with docker_wrap(cmd, self._config, interactive=True) as (exec_cmd, use_cwd):
+            _log_cmd(exec_cmd)
+            return await run_oneshot_subprocess(
+                config=self._config,
+                spec=SubprocessSpec(
+                    exec_cmd,
+                    use_cwd,
+                    prompt,
+                    timeout_seconds,
+                    timeout_controller,
+                    stdin_text=prompt,
+                ),
+                parse_output=self._parse_output,
+                provider_label="Pi",
+            )
 
     async def send_streaming(
         self,
@@ -147,42 +143,42 @@ class PiCLI(BaseCLI):
             resume_session=resume_session,
             continue_session=continue_session,
         )
-        exec_cmd, use_cwd = self._docker_wrap(cmd)
-        _log_cmd(exec_cmd, streaming=True)
+        with docker_wrap(cmd, self._config, interactive=True) as (exec_cmd, use_cwd):
+            _log_cmd(exec_cmd, streaming=True)
 
-        state = PiResultState()
+            state = PiResultState()
 
-        async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
-            data = load_pi_event(line)
-            if data is None:
-                return
-            state.track(data)
-            for event in pi_events_from_data(data):
+            async def line_handler(line: str) -> AsyncGenerator[StreamEvent, None]:
+                data = load_pi_event(line)
+                if data is None:
+                    return
+                state.track(data)
+                for event in pi_events_from_data(data):
+                    yield event
+
+            async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
+                stderr = result.stderr_bytes.decode(errors="replace") if result.stderr_bytes else ""
+                yield pi_result_event(
+                    state,
+                    returncode=result.process.returncode,
+                    stderr=stderr,
+                )
+
+            async for event in run_streaming_subprocess(
+                config=self._config,
+                spec=SubprocessSpec(
+                    exec_cmd,
+                    use_cwd,
+                    prompt,
+                    timeout_seconds,
+                    timeout_controller,
+                    stdin_text=prompt,
+                ),
+                line_handler=line_handler,
+                provider_label="Pi",
+                post_handler=post_handler,
+            ):
                 yield event
-
-        async def post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
-            stderr = result.stderr_bytes.decode(errors="replace") if result.stderr_bytes else ""
-            yield pi_result_event(
-                state,
-                returncode=result.process.returncode,
-                stderr=stderr,
-            )
-
-        async for event in run_streaming_subprocess(
-            config=self._config,
-            spec=SubprocessSpec(
-                exec_cmd,
-                use_cwd,
-                prompt,
-                timeout_seconds,
-                timeout_controller,
-                stdin_text=prompt,
-            ),
-            line_handler=line_handler,
-            provider_label="Pi",
-            post_handler=post_handler,
-        ):
-            yield event
 
     @staticmethod
     def _parse_output(

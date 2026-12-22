@@ -444,13 +444,27 @@ def test_clean_invalid_workspace_skills_preserves_real_user_dir(tmp_path: Path) 
 async def test_watch_detects_new_skill(tmp_path: Path) -> None:
     paths, claude_skills, _ = _setup_three_dirs(tmp_path)
     claude_skills.mkdir(parents=True, exist_ok=True)
-    with patch("ductor_bot.workspace.skill_sync._cli_skill_dirs") as mock:
-        mock.return_value = {"claude": claude_skills}
+    loop = asyncio.get_running_loop()
+    synced = asyncio.Event()
+
+    def sync_and_notify(paths: DuctorPaths, *, docker_active: bool) -> None:
+        sync_skills(paths, docker_active=docker_active)
+        loop.call_soon_threadsafe(synced.set)
+
+    with (
+        patch(
+            "ductor_bot.workspace.skill_sync._cli_skill_dirs",
+            return_value={"claude": claude_skills},
+        ),
+        patch("ductor_bot.workspace.skill_sync.sync_skills", sync_and_notify),
+    ):
         task = asyncio.create_task(watch_skill_sync(paths, interval=0.1))
         try:
-            _make_skill(claude_skills, "new-skill")
-            await asyncio.sleep(0.4)
-            assert (paths.skills_dir / "new-skill").is_symlink()
+            source = _make_skill(claude_skills, "new-skill")
+            await asyncio.wait_for(synced.wait(), timeout=5)
+            link = paths.skills_dir / "new-skill"
+            assert link.is_symlink()
+            assert link.resolve(strict=True) == source.resolve(strict=True)
         finally:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -981,6 +995,21 @@ def test_cli_skill_dirs_filters_disabled_provider(
         assert set(_cli_skill_dirs(None)) == {"claude", "codex", "gemini"}
         assert set(_cli_skill_dirs(frozenset({"claude", "gemini"}))) == {"claude", "gemini"}
         assert _cli_skill_dirs(frozenset()) == {}
+
+
+def test_cli_skill_dirs_includes_opencode_when_config_present(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    config_home = tmp_path / "config"
+    (config_home / "opencode").mkdir(parents=True)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.delenv("GROK_HOME", raising=False)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(config_home))
+    with patch("ductor_bot.workspace.skill_sync.Path.home", return_value=fake_home):
+        assert set(_cli_skill_dirs(None)) == {"opencode"}
+        assert set(_cli_skill_dirs(frozenset({"opencode"}))) == {"opencode"}
+        assert _cli_skill_dirs(frozenset({"claude"})) == {}
 
 
 def test_sync_skills_skipped_when_globally_disabled(tmp_path: Path) -> None:

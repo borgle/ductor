@@ -34,6 +34,7 @@ class CLIResponse(BaseModel):
     is_error: bool = False
     returncode: int | None = None
     stderr: str = ""
+    partial_output: str = ""
     timed_out: bool = False
     duration_ms: float | None = None
     duration_api_ms: float | None = None
@@ -87,6 +88,7 @@ class AgentRequest:
     continue_session: bool = False
     timeout_seconds: float | None = None
     timeout_controller: TimeoutController | None = None
+    persona: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,3 +106,5 @@ class AgentResponse:
     timed_out: bool = False
     duration_ms: float | None = None
     stream_fallback: bool = False
+    stderr: str = ""
+    partial_output: str = ""

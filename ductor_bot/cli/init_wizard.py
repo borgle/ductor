@@ -26,6 +26,7 @@ from ductor_bot.cli.auth import (
     check_codex_auth,
     check_gemini_auth,
     check_grok_auth,
+    check_opencode_auth,
     check_pi_auth,
 )
 from ductor_bot.config import DEFAULT_EMPTY_GEMINI_API_KEY, AgentConfig, deep_merge_config
@@ -42,7 +43,7 @@ def _load_banner() -> str:
     try:
         return _BANNER_PATH.read_text(encoding="utf-8").rstrip()
     except OSError:
-        return "ductor.dev"
+        return "ductor"
 
 
 _TOKEN_PATTERN = re.compile(r"^\d{8,}:[A-Za-z0-9_-]{30,}$")
@@ -119,6 +120,7 @@ def _check_clis(console: Console) -> None:
         ("gemini", check_gemini_auth),
         ("antigravity", check_antigravity_auth),
         ("grok", check_grok_auth),
+        ("opencode", check_opencode_auth),
         ("pi", check_pi_auth),
     )
     for name, fn in probes:

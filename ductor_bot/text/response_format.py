@@ -50,6 +50,21 @@ _RATE_PATTERNS = (
 _CONTEXT_PATTERNS = ("context length", "token limit", "maximum context", "too long")
 
 
+def is_model_unavailable(raw: str) -> bool:
+    """Identify a rejected model without retrying a potentially stateful turn."""
+    detail = raw.casefold()
+    return "model" in detail and any(
+        reason in detail
+        for reason in (
+            "not supported",
+            "unsupported model",
+            "model_not_found",
+            "model not found",
+            "does not exist",
+        )
+    )
+
+
 def classify_cli_error(raw: str) -> str | None:
     """Return a user-facing hint for known CLI error patterns, or None."""
     lower = raw.lower()
@@ -91,6 +106,8 @@ def new_session_text(provider: str) -> str:
         "gemini": "Gemini",
         "antigravity": "Antigravity",
         "grok": "Grok Build",
+        "opencode": "OpenCode",
+        "omp": "Oh My Pi",
         "pi": "Pi",
     }.get(provider.lower(), provider)
     return fmt(

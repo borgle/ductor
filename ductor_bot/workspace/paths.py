@@ -48,6 +48,10 @@ class DuctorPaths:
         return self.ductor_home / "config"
 
     @property
+    def internal_token_path(self) -> Path:
+        return self.config_dir / "internal.token"
+
+    @property
     def config_path(self) -> Path:
         return self.config_dir / "config.json"
 
@@ -134,6 +138,10 @@ class DuctorPaths:
     def env_file(self) -> Path:
         """User-managed ``.env`` for external API secrets."""
         return self.ductor_home / ".env"
+
+    @property
+    def memory_warning_path(self) -> Path:
+        return self.ductor_home / "memory_warning.json"
 
     @property
     def mainmemory_path(self) -> Path:

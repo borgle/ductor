@@ -13,13 +13,15 @@ from enum import StrEnum, unique
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ductor_bot.cli.antigravity_runtime import antigravity_process_env
+from ductor_bot.claude_accounts import claude_account_env
 from ductor_bot.cli.gemini_utils import find_gemini_cli
 from ductor_bot.config import NULLISH_TEXT_VALUES
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+
+    from ductor_bot.config import AgentConfig
 
 logger = logging.getLogger(__name__)
 
@@ -82,8 +84,14 @@ def format_age(dt: datetime) -> str:
     return f"{days}d ago"
 
 
-def check_claude_auth() -> AuthResult:
+def check_claude_auth(account_dir: str | None = None) -> AuthResult:
     """Check Claude Code CLI auth via credentials file, env var, or CLI fallback."""
+    if account_dir is not None:
+        status = (
+            AuthStatus.AUTHENTICATED if _claude_cli_logged_in(account_dir) else AuthStatus.INSTALLED
+        )
+        return AuthResult("claude", status)
+
     claude_dir = Path.home() / ".claude"
     credentials = claude_dir / ".credentials.json"
 
@@ -116,7 +124,7 @@ def check_claude_auth() -> AuthResult:
     return result
 
 
-def _claude_cli_logged_in() -> bool:
+def _claude_cli_logged_in(account_dir: str | None = None) -> bool:
     """Run ``claude auth status`` and return True when the CLI reports logged-in."""
     # Resolve the executable so the npm shim (claude.cmd on Windows) is found; a
     # bare "claude" raises FileNotFoundError there, so OAuth auth is missed (#149).
@@ -124,6 +132,7 @@ def _claude_cli_logged_in() -> bool:
     try:
         proc = subprocess.run(
             [claude_cli, "auth", "status"],
+            env=claude_account_env(os.environ, account_dir) if account_dir is not None else None,
             capture_output=True,
             text=True,
             timeout=10,
@@ -131,7 +140,14 @@ def _claude_cli_logged_in() -> bool:
             creationflags=_CREATION_FLAGS,
         )
         data = json.loads(proc.stdout)
-        return data.get("loggedIn") is True
+        return (
+            isinstance(data, dict)
+            and data.get("loggedIn") is True
+            and (
+                account_dir is None
+                or (proc.returncode == 0 and data.get("authMethod") == "claude.ai")
+            )
+        )
     except (
         OSError,
         subprocess.TimeoutExpired,
@@ -420,7 +436,6 @@ def _antigravity_cli_logged_in() -> bool:
             text=True,
             timeout=10,
             check=False,
-            env=antigravity_process_env(),
             creationflags=_CREATION_FLAGS,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -517,6 +532,94 @@ def _grok_cli_logged_in(binary: str) -> bool:
     return proc.returncode == 0 and bool(proc.stdout.strip())
 
 
+def check_opencode_auth() -> AuthResult:
+    """Check opencode CLI auth via auth.json or a ``opencode auth list`` probe."""
+    try:
+        default_home = str(Path.home() / ".local" / "share")
+    except (RuntimeError, OSError):
+        logger.debug("OpenCode auth: home directory unresolvable; treating as NOT_FOUND")
+        return AuthResult("opencode", AuthStatus.NOT_FOUND)
+
+    data_home = Path(os.environ.get("XDG_DATA_HOME", default_home))
+    auth_file = data_home / "opencode" / "auth.json"
+    binary = shutil.which("opencode")
+
+    if _opencode_auth_file_valid(auth_file):
+        mtime = datetime.fromtimestamp(auth_file.stat().st_mtime, tz=UTC)
+        result = AuthResult("opencode", AuthStatus.AUTHENTICATED, auth_file, mtime)
+        logger.debug("Auth check provider=%s status=%s", result.provider, result.status)
+        return result
+
+    if binary is not None and _opencode_cli_logged_in(binary):
+        result = AuthResult("opencode", AuthStatus.AUTHENTICATED)
+        logger.debug("Auth check provider=%s status=%s (cli)", result.provider, result.status)
+        return result
+
+    if binary is not None:
+        result = AuthResult("opencode", AuthStatus.INSTALLED)
+        logger.debug("Auth check provider=%s status=%s", result.provider, result.status)
+        return result
+
+    result = AuthResult("opencode", AuthStatus.NOT_FOUND)
+    logger.debug("Auth check provider=%s status=%s", result.provider, result.status)
+    return result
+
+
+def _opencode_auth_file_valid(auth_file: Path) -> bool:
+    """Return True when ``auth.json`` holds at least one non-empty credential."""
+    try:
+        if not auth_file.is_file() or auth_file.stat().st_size == 0:
+            return False
+    except OSError:
+        return False
+    try:
+        data = json.loads(auth_file.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        # Unreadable but non-empty -- treat as present rather than blocking.
+        return True
+    if isinstance(data, dict):
+        return any(bool(value) for value in data.values())
+    return bool(data)
+
+
+def _opencode_cli_logged_in(binary: str) -> bool:
+    """Run ``opencode auth list`` and return True when it lists credentials."""
+    try:
+        proc = subprocess.run(
+            [binary, "auth", "list"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+            creationflags=_CREATION_FLAGS,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.debug("OpenCode CLI auth probe failed: %s", exc)
+        return False
+
+    output = f"{proc.stdout}\n{proc.stderr}".lower()
+    if any(
+        token in output
+        for token in ("no providers", "no credentials", "0 credentials", "not logged in")
+    ):
+        return False
+    return proc.returncode == 0 and bool(proc.stdout.strip())
+
+
+def provider_available(config: AgentConfig, name: str, result: AuthResult) -> bool:
+    """The host explicitly configures local Codex and OMP models."""
+    if name == "omp":
+        return bool(config.omp_models) and result.status != AuthStatus.NOT_FOUND
+    return result.is_authenticated or bool(
+        name == "codex" and result.status == AuthStatus.INSTALLED and config.codex_local_models
+    )
+
+
+def check_omp_auth() -> AuthResult:
+    """Detect installation only. A shared database or another provider's key cannot establish login."""
+    return AuthResult("omp", AuthStatus.INSTALLED if shutil.which("omp") else AuthStatus.NOT_FOUND)
+
+
 _PI_ENV_KEYS = frozenset(
     {
         "ANTHROPIC_API_KEY",
@@ -586,26 +689,28 @@ def check_pi_auth() -> AuthResult:
         logger.debug("Auth check provider=%s status=%s (env key)", result.provider, result.status)
         return result
 
-    if agent_dir.is_dir():
-        result = AuthResult("pi", AuthStatus.INSTALLED)
-        logger.debug("Auth check provider=%s status=%s", result.provider, result.status)
-        return result
-
     result = AuthResult("pi", AuthStatus.INSTALLED)
     logger.debug("Auth check provider=%s status=%s", result.provider, result.status)
     return result
 
 
 _CHECKERS: dict[str, Callable[[], AuthResult]] = {
+    "omp": check_omp_auth,
     "claude": check_claude_auth,
     "codex": check_codex_auth,
     "gemini": check_gemini_auth,
     "antigravity": check_antigravity_auth,
     "grok": check_grok_auth,
+    "opencode": check_opencode_auth,
     "pi": check_pi_auth,
 }
 
 
-def check_all_auth() -> dict[str, AuthResult]:
+def check_all_auth(claude_account_dir: str | None = None) -> dict[str, AuthResult]:
     """Check auth for all known providers."""
-    return {name: fn() for name, fn in _CHECKERS.items()}
+    return {
+        name: check_claude_auth(claude_account_dir)
+        if name == "claude" and claude_account_dir
+        else fn()
+        for name, fn in _CHECKERS.items()
+    }

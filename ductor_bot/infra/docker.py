@@ -15,6 +15,7 @@ from typing import TYPE_CHECKING, ClassVar
 
 from ductor_bot.cli._log_redact import redact_cmd_for_log
 from ductor_bot.config import DockerConfig
+from ductor_bot.infra.env_secrets import docker_env_file
 from ductor_bot.workspace.paths import DuctorPaths
 
 if TYPE_CHECKING:
@@ -197,9 +198,9 @@ class DockerManager:
                     extras_msg = f"\n  Installing extras: {', '.join(names)}"
             self._status(
                 f"[bold cyan]Building sandbox image '{image}'...[/bold cyan]\n"
-                "[dim]  Downloading Debian bookworm + Node.js 22 base image\n"
+                "[dim]  Downloading Debian bookworm + Node.js 26 base image\n"
                 "  Installing Python, build tools, Git\n"
-                f"  Installing Claude, Codex, and Gemini CLIs{extras_msg}\n"
+                f"  Installing Claude, Codex, Gemini, Grok and OpenCode CLIs{extras_msg}\n"
                 "  This may take a few minutes on first run...[/dim]"
             )
             if not await self._build_image(image):
@@ -318,6 +319,48 @@ class DockerManager:
     async def _remove_container(self, name: str) -> None:
         await self._exec("docker", "rm", "-f", name)
 
+    def _provider_mount_flags(self) -> list[str]:
+        """Only mount existing provider homes and explicitly enabled caches."""
+        cmd: list[str] = []
+        home = Path.home()
+        container_home = "/home/node"
+        auth_dirs: list[tuple[Path, str, str]] = [
+            (home / ".claude", f"{container_home}/.claude", "rw"),
+            (home / ".codex", f"{container_home}/.codex", "rw"),
+            (home / ".gemini", f"{container_home}/.gemini", "rw"),
+            (home / ".pi", f"{container_home}/.pi", "rw"),
+        ]
+        if self._config.mount_opencode_home:
+            for variable, default in (
+                ("XDG_CONFIG_HOME", ".config"),
+                ("XDG_DATA_HOME", ".local/share"),
+            ):
+                source = Path(os.environ.get(variable, home / default)) / "opencode"
+                auth_dirs.append((source, f"{container_home}/{default}/opencode", "rw"))
+        if self._config.mount_grok_home:
+            auth_dirs.append((home / ".grok", f"{container_home}/.grok", "rw"))
+
+        # Optional: mount host cache dir for browser profiles & binaries.
+        # Disabled by default -- exposes host cache to the sandbox.
+        if self._config.mount_host_cache:
+            host_cache = _host_cache_dir()
+            if host_cache and host_cache.is_dir():
+                auth_dirs.append(
+                    (host_cache, f"{container_home}/.cache", "rw"),
+                )
+
+        for auth_dir, target, mode in auth_dirs:
+            if auth_dir.is_dir():
+                cmd += ["-v", f"{auth_dir}:{target}:{mode}"]
+
+        # Auth config files at the home root (e.g. ~/.claude.json).
+        for auth_file, target in [
+            (home / ".claude.json", f"{container_home}/.claude.json"),
+        ]:
+            if auth_file.is_file():
+                cmd += ["-v", f"{auth_file}:{target}:rw"]
+        return cmd
+
     async def _start_container(self, name: str, image: str) -> bool:
         # Always mount the root ductor home, even when called from a sub-agent.
         # Sub-agent homes live at <root>/agents/<name>/; the container must see
@@ -361,63 +404,22 @@ class DockerManager:
             # container.
             cmd += ["-e", "HOME=/home/node"]
 
-        # Auth directories -- mount only if they exist on the host.
-        home = Path.home()
-        container_home = "/home/node"
-        auth_dirs: list[tuple[Path, str, str]] = [
-            (home / ".claude", f"{container_home}/.claude", "rw"),
-            (home / ".codex", f"{container_home}/.codex", "rw"),
-            (home / ".gemini", f"{container_home}/.gemini", "rw"),
-            (home / ".pi", f"{container_home}/.pi", "rw"),
-        ]
-
-        # Optional: mount host cache dir for browser profiles & binaries.
-        # Disabled by default -- exposes host cache to the sandbox.
-        if self._config.mount_host_cache:
-            host_cache = _host_cache_dir()
-            if host_cache and host_cache.is_dir():
-                auth_dirs.append(
-                    (host_cache, f"{container_home}/.cache", "rw"),
-                )
-
-        for auth_dir, target, mode in auth_dirs:
-            if auth_dir.is_dir():
-                cmd += ["-v", f"{auth_dir}:{target}:{mode}"]
-
-        # Auth config files at the home root (e.g. ~/.claude.json).
-        for auth_file, target in [
-            (home / ".claude.json", f"{container_home}/.claude.json"),
-        ]:
-            if auth_file.is_file():
-                cmd += ["-v", f"{auth_file}:{target}:rw"]
+        cmd.extend(self._provider_mount_flags())
 
         # User-defined project mounts.
         cmd += _build_user_mount_flags(self._config.mounts)
 
-        # User secrets from .env (never override existing host vars).
-        cmd += self._env_secret_flags()
-
-        cmd.append(image)
-
         logger.info("Starting Docker container '%s' from image '%s'", name, image)
-        logger.debug("docker run cmd: %s", " ".join(redact_cmd_for_log(cmd)))
-        rc, output = await self._exec(*cmd)
+        with docker_env_file(self._paths.env_file) as secret_flags:
+            cmd.extend([*secret_flags, image])
+            logger.debug("docker run cmd: %s", " ".join(redact_cmd_for_log(cmd)))
+            rc, output = await self._exec(*cmd)
         if rc != 0:
             logger.error("docker run failed:\n%s", output[-2000:])
             return False
 
         logger.info("Container '%s' started successfully", name)
         return True
-
-    def _env_secret_flags(self) -> list[str]:
-        """Return ``-e`` flags for user secrets from ``~/.ductor/.env``."""
-        from ductor_bot.infra.env_secrets import load_env_secrets
-
-        flags: list[str] = []
-        for key, value in load_env_secrets(self._paths.env_file).items():
-            if key not in os.environ:
-                flags += ["-e", f"{key}={value}"]
-        return flags
 
     async def _exec_stream(
         self,

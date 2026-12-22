@@ -3,7 +3,35 @@
 
 # -- Gestion des sessions ------------------------------------------------------
 
+[persona]
+label = "Rôle Claude"
+choose = "Choisissez le rôle de Claude pour cette conversation."
+none = "Aucun rôle"
+selected = "Rôle de Claude pour cette conversation : {name}."
+failed = "Enregistrement impossible. Rouvrez /persona."
+
+[setup]
+busy = "Agent occupé. Réessayez plus tard."
+expired = "Sélection expirée. Rouvrez le menu."
+
+[project]
+label = "Projet du sujet"
+choose = "Choisissez un projet pour ce sujet. Changer de dossier démarre de nouvelles sessions pour tous les fournisseurs."
+workspace = "Espace partagé"
+failed = "Projet indisponible. Choisissez à nouveau avec /repo."
+selected = "Projet sélectionné pour ce sujet : {name}."
+
+[managed_topic]
+unavailable = "Ce sujet est momentanément indisponible. Réessayez plus tard."
+
+[account]
+current = "Compte Claude actuel : {alias}. Choisissez le compte pour les prochaines requêtes du bot principal."
+selected = "Les nouvelles requêtes Claude utiliseront {alias}."
+expired = "Sélection expirée. Rouvrez /account."
+failed = "Changement impossible. Vérifiez le profil et la connexion sur le serveur."
+
 [session]
+model_unavailable = "Codex ne peut pas utiliser {model} avec ce compte. Choisissez un autre modèle avec /model. La session est conservée."
 error_header = "**Erreur de session**"
 error_body = """\
 [{model}] Quelque chose a mal tourné.
@@ -95,6 +123,7 @@ interrupted_body = "Une tâche a été interrompue pendant le redémarrage.\n`{p
 # -- Mémoire -------------------------------------------------------------------
 
 [memory]
+size_warning = "MAINMEMORY.md atteint {size} octets. Pensez à résumer les anciennes entrées."
 header = "**Mémoire principale**"
 empty = "Vide. L'agent construira sa mémoire au fil de vos échanges."
 empty_tip = "*Astuce : Demande à ton agent de \"retenir\" quelque chose pour commencer.*"
@@ -232,19 +261,26 @@ resume_msg_other = "messages"
 
 no_auth = "Aucun provider authentifié.\nLance `claude auth`, `codex auth` ou authentifie-toi dans `gemini` pour commencer."
 pick_provider = "Choisis un provider :"
-pick_underlying = "Choisis un provider {provider} :"
-underlying_line = "Provider : `{underlying}`"
 select_claude = "Choisis un modèle Claude :"
 select_gemini = "Choisis un modèle Gemini :"
 select_codex = "Choisis un modèle Codex :"
 select_antigravity = "Choisis un modèle Antigravity :"
 select_grok = "Choisis un modèle Grok Build :"
-select_pi = "Choisis un modèle Pi :"
+select_opencode = "Choisis un modèle OpenCode :"
+select_omp = "Choisis un modèle Oh My Pi :"
 no_codex = "Aucun modèle Codex disponible."
 no_gemini = "Aucun modèle Gemini découvert dans les fichiers CLI Gemini locaux."
+no_opencode = "Aucun modèle OpenCode découvert pour l'instant."
 thinking_level = "Niveau de réflexion pour {model} :"
 unknown_action = "Action inconnue."
 btn_back = "<< Retour"
+switched_while_busy = "**Modèle changé.** Le processus en cours continue — le nouveau modèle s'appliquera au prochain message."
+
+# -- Sélecteur cron ------------------------------------------------------------
+
+pick_underlying = "Choisis un provider {provider} :"
+underlying_line = "Provider : `{underlying}`"
+select_pi = "Choisis un modèle Pi :"
 btn_all_models = "Tous les modèles"
 page_indicator = "Page {page}/{total}"
 filter_indicator = "Filtre : `{query}` — {count} trouvés"
@@ -256,32 +292,6 @@ btn_search = "Rechercher"
 btn_clear = "Effacer le filtre"
 btn_cancel = "Annuler"
 search_prompt = "Tape un mot-clé pour filtrer les modèles {provider}.\nOu utilise `/model {provider} <mot-clé>`."
-switched_while_busy = "**Modèle changé.** Le processus en cours continue — le nouveau modèle s'appliquera au prochain message."
-
-# -- Sélecteur cron ------------------------------------------------------------
-
-[cli]
-header = "**Versions des CLI de fournisseurs**"
-line_not_installed = "{label} : non installé"
-line_installable = "{label} : non installé (touche Installer)"
-line_update = "{label} : {current} -> {latest} disponible"
-line_current = "{label} : {version} (dernière)"
-line_unknown_latest = "{label} : {version}"
-tap_hint = "Touche une CLI pour l’installer ou la mettre à jour. `Refresh` vérifie à nouveau."
-btn_not_installed = "{label} — non installé"
-btn_install = "Installer {label}"
-btn_update = "{label} {current} ⬆ {latest}"
-btn_current = "{label} {version}"
-btn_refresh = "Actualiser"
-unknown_provider = "CLI de fournisseur inconnue : {provider}"
-not_installed = "{label} n'est pas installé."
-manual = "{label} : l'installation/mise à jour automatique n'est pas prise en charge. {hint}"
-no_update = "{label} est déjà en {version}."
-installed = "{label} {version} installé."
-upgraded = "{label} mis à jour vers {version}."
-unknown_action = "Action inconnue."
-
-usage = "Utilisation : `/cli [list|install|upgrade|refresh] [provider]`"
 [cron]
 header = "**Tâches planifiées**"
 empty = "Aucun cron job configuré."
@@ -303,21 +313,47 @@ all_disabled = "Tous les cron jobs désactivés."
 already_enabled = "Tous les cron jobs étaient déjà actifs."
 already_disabled = "Tous les cron jobs étaient déjà désactivés."
 toggled = "'{title}' {state}."
+state_enabled = "activé"
+state_disabled = "désactivé"
+last_run = " | dernier : {status}"
+delivery_failed = " (livraison échouée)"
 list_changed = "La liste cron a changé. Réessaie."
 unknown_action = "Action inconnue. Liste cron actualisée."
 
 # -- Bienvenue (Telegram) -----------------------------------------------------
 
-[welcome]
-header = "**Bienvenue sur ductor.dev{name} !**"
-tagline = """\
-Déploie depuis ta poche. Automatise depuis ton canapé.
-Claude Code, Codex & Gemini — directement sur Telegram."""
-hint_model = "/model — changer de modèle"
-hint_info = "/info — docs & liens"
-hint_help = "/help — toutes les commandes"
+[skills]
+help = "Compétences locales"
+available = "{count} compétences locales"
+local = "Choisissez un groupe. Les compétences intégrées à la CLI sont exclues."
+copy = "Touchez une commande pour la copier. Collez-la, ajoutez votre demande et envoyez-la."
+manual = "Manuel uniquement"
+empty = "Aucune compétence locale trouvée."
+unknown = "Compétence introuvable."
 
-no_auth = "Aucun CLI authentifié. Lance `claude auth`, `codex auth` ou authentifie-toi dans `gemini` pour commencer."
+[menu]
+skills = "Compétences"
+account = "Compte Claude"
+info = "Infos"
+home = "Menu"
+open = "Ouvrir le menu"
+model = "Modèle"
+effort = "Réflexion"
+showfiles = "Fichiers"
+status = "État"
+sessions = "Sessions"
+tasks = "Tâches"
+cron = "Planning"
+help = "Aide"
+close = "Fermer"
+start = "Accueil"
+where = "Voir les groupes"
+leave = "Quitter le groupe"
+
+[welcome]
+header = "**Bienvenue sur ductor{name} !**"
+tagline = "Envoie une tâche ici. Avec /menu, choisis un modèle, ouvre des fichiers ou suis la progression."
+no_auth = "Connecte-toi à un outil en ligne de commande pris en charge sur le serveur, puis envoie /start à nouveau."
 auth_line = "{providers} authentifié(s).\nModèle : **{model}**"
 
 btn_know = "Faisons connaissance !"
@@ -325,7 +361,7 @@ btn_system = "Explore le système !"
 btn_who = "Qui es-tu ? Qui suis-je ?"
 
 prompt_know = """\
-Salut, je viens d'installer ductor.dev et j'aimerais qu'on apprenne à se connaître. \
+Salut, je viens d'installer ductor et j'aimerais qu'on apprenne à se connaître. \
 Pose-moi toutes les questions nécessaires pour qu'on travaille bien ensemble — \
 mon prénom, ce que je fais, sur quoi je bosse, comment j'aime communiquer. \
 Enregistre ce que tu apprends dans ta mémoire."""
@@ -340,9 +376,9 @@ Puis demande-moi qui je suis et en quoi tu peux m'aider."""
 # -- Info ----------------------------------------------------------------------
 
 [info]
-header = "**ductor.dev**"
+header = "**ductor**"
 version = "Version : `{version}`"
-telegram_description = "Agents de code IA (Claude, Codex, Gemini) sur Telegram.\nSessions nommées, mémoire persistante, cron jobs, webhooks, streaming en direct."
+telegram_description = "Claude Code, Codex, Gemini, Antigravity et Grok Build dans Telegram. Gère les discussions, les fichiers et les tâches planifiées avec /menu."
 matrix_description = "Agents de code IA (Claude, Codex, Gemini) sur Matrix.\nSessions nommées, mémoire persistante, cron jobs, webhooks, streaming en direct."
 slack_description = "Agents de code IA (Claude, Codex, Gemini) sur Slack.\nSessions nommées, mémoire persistante, cron jobs, webhooks, streaming en direct."
 
@@ -412,6 +448,7 @@ topic_reset = "Nouvelle session pour **{name}** ({provider})."
 # -- Spécifique au transport ---------------------------------------------------
 
 [telegram]
+download_failed = "Impossible de télécharger ce fichier."
 group_rejected = "Ce bot n'est pas autorisé pour ce groupe."
 channel_not_whitelisted = "Ce canal n'est pas sur la liste blanche, je pars."
 where_header = "**Où**"
@@ -448,27 +485,47 @@ claude_single = "`/session <prompt>` — tourne sur Claude"
 claude_model = "`/session @opus <prompt>` — modèle spécifique"
 codex_single = "`/session <prompt>` — tourne sur Codex"
 grok_single = "`/session <prompt>` — tourne sur Grok Build"
+opencode_single = "`/session <prompt>` — tourne sur OpenCode"
+omp_single = "`/session <prompt>` — tourne sur Oh My Pi"
 gemini_single = "`/session <prompt>` — tourne sur Gemini"
 gemini_model = "`/session @flash <prompt>` — modèle spécifique"
 grok_model = "`/session @grok-4.5 <prompt>` — modèle spécifique"
 claude_multi = "`/session @opus <prompt>` — Claude (opus)"
 codex_multi = "`/session @codex <prompt>` — Codex"
 grok_multi = "`/session @grok <prompt>` — Grok Build"
-pi_single = "`/session <prompt>` — tourne sur Pi"
-pi_model = "`/session @pi <model> <prompt>` — modèle spécifique"
-pi_multi = "`/session @pi <prompt>` — Pi"
+opencode_multi = "`/session @opencode <prompt>` — OpenCode"
+omp_multi = "`/session @omp <prompt>` — Oh My Pi"
 gemini_multi = "`/session @flash <prompt>` — Gemini (flash)"
 explicit = "`/session @provider model <prompt>` — explicite"
 
 # -- Explorateur de fichiers ---------------------------------------------------
 
+pi_single = "`/session <prompt>` — tourne sur Pi"
+pi_model = "`/session @pi <model> <prompt>` — modèle spécifique"
+pi_multi = "`/session @pi <prompt>` — Pi"
 [file_browser]
 header = "**Explorateur de fichiers**"
 directory_not_found = "Répertoire introuvable."
 empty = "(vide)"
 btn_back = "<< Retour"
-btn_request_files = "Envoie-moi un fichier de ce dossier"
-file_request_prompt = "Liste tous les fichiers dans {dir}/ et envoie-moi celui que je demande. Utilise les file tags pour la livraison."
+home = "Accueil"
+projects = "Projets"
+files = "Fichiers"
+upload = "Déposer ici"
+download = "Télécharger"
+manage = "Gérer"
+mkdir = "Nouveau dossier"
+rename = "Renommer"
+move = "Déplacer"
+copy = "Copier"
+paste = "Coller ici"
+trash = "Corbeille"
+confirm = "Confirmer"
+cancel = "Annuler"
+complete = "Terminé."
+unavailable = "Indisponible ou modifié. Rouvre /files et vérifie les accès au projet."
+reply_name = "Réponds à ce message avec le nouveau nom."
+reply_upload = "Réponds à ce message avec un seul document (10 Mio maximum)."
 
 # Variante Matrix
 matrix_header = "**Fichiers du workspace**"
@@ -488,6 +545,7 @@ skipped = "Mise à jour ignorée."
 already_in_progress = "Mise à jour déjà en cours. Patiente."
 in_progress = "Mise à jour vers {version}..."
 verification_failed = "La mise à jour n'a pas pu vérifier une nouvelle version installée (toujours {version}) après un réessai automatique.{details}"
+import_failed = "La nouvelle version a échoué au test de démarrage. Le bot reste actif. Vérifiez l’installation avant de redémarrer."
 restarting = "Le bot redémarre..."
 no_changelog = "Aucun changelog trouvé pour v{version}."
 changelog_header = "**Changelog v{version}**"
@@ -500,3 +558,25 @@ async_task_received = "📥 **Tâche asynchrone reçue** de `{sender}`\nSession 
 [effort]
 select = "Choisir l'effort de raisonnement pour {model} :"
 unsupported = "L'effort de raisonnement n'est pas configurable pour le fournisseur `{provider}`."
+
+[cli]
+header = "**Versions des CLI de fournisseurs**"
+line_not_installed = "{label} : non installé"
+line_installable = "{label} : non installé (touche Installer)"
+line_update = "{label} : {current} -> {latest} disponible"
+line_current = "{label} : {version} (dernière)"
+line_unknown_latest = "{label} : {version}"
+tap_hint = "Touche une CLI pour l’installer ou la mettre à jour. `Refresh` vérifie à nouveau."
+btn_not_installed = "{label} — non installé"
+btn_install = "Installer {label}"
+btn_update = "{label} {current} ⬆ {latest}"
+btn_current = "{label} {version}"
+btn_refresh = "Actualiser"
+unknown_provider = "CLI de fournisseur inconnue : {provider}"
+not_installed = "{label} n'est pas installé."
+manual = "{label} : l'installation/mise à jour automatique n'est pas prise en charge. {hint}"
+no_update = "{label} est déjà en {version}."
+installed = "{label} {version} installé."
+upgraded = "{label} mis à jour vers {version}."
+unknown_action = "Action inconnue."
+usage = "Utilisation : `/cli [list|install|upgrade|refresh] [provider]`"

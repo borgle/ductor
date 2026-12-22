@@ -7,7 +7,32 @@ from unittest.mock import patch
 
 import pytest
 
-from ductor_bot.config import reset_antigravity_models, reset_gemini_models
+from ductor_bot.config import (
+    reset_antigravity_models,
+    reset_gemini_models,
+    reset_opencode_models,
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolated_home(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep workspace initialization and CLI skill sync out of the user's home."""
+    home = tmp_path_factory.mktemp("isolated-home")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    for name in (
+        "DUCTOR_HOME",
+        "DUCTOR_FRAMEWORK_ROOT",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "GEMINI_HOME",
+        "GROK_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+    ):
+        monkeypatch.delenv(name, raising=False)
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +108,8 @@ def _reset_runtime_model_registries() -> Iterator[None]:
     """
     reset_gemini_models()
     reset_antigravity_models()
+    reset_opencode_models()
     yield
     reset_gemini_models()
     reset_antigravity_models()
+    reset_opencode_models()

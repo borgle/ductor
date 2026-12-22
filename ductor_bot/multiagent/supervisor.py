@@ -6,10 +6,13 @@ import asyncio
 import contextlib
 import logging
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ductor_bot.cli._log_redact import redact_error_text
 from ductor_bot.cli.process_registry import ProcessRegistry
 from ductor_bot.config import AgentConfig, update_config_file_async
+from ductor_bot.infra.atomic_io import atomic_text_save
 from ductor_bot.infra.file_watcher import FileWatcher
 from ductor_bot.infra.restart import EXIT_RESTART
 from ductor_bot.multiagent.health import AgentHealth
@@ -69,7 +72,12 @@ def _config_changed(new: AgentConfig, old: AgentConfig) -> bool:
 
 
 def _telegram_identity_check(new: AgentConfig, old: AgentConfig) -> bool:
-    return new.telegram_token != old.telegram_token
+    return (
+        new.telegram_token != old.telegram_token
+        or set(new.allowed_user_ids) != set(old.allowed_user_ids)
+        or set(new.allowed_group_ids) != set(old.allowed_group_ids)
+        or set(new.telegram_operator_ids) != set(old.telegram_operator_ids)
+    )
 
 
 def _matrix_identity_check(new: AgentConfig, old: AgentConfig) -> bool:
@@ -130,6 +138,28 @@ class AgentSupervisor:
     def bus(self) -> InterAgentBus | None:
         return self._bus
 
+    async def _start_api(self, api: InternalAgentAPI) -> None:
+        started = await api.start()
+        if not started:
+            msg = "Internal agent API failed to start"
+            raise RuntimeError(msg)
+        try:
+            atomic_text_save(self._main_paths.internal_token_path, api.token)
+        except OSError:
+            await api.stop()
+            raise
+
+    async def _stop_api(self, api: InternalAgentAPI) -> None:
+        await api.stop()
+        token_path = self._main_paths.internal_token_path
+        try:
+            if token_path.read_text(encoding="utf-8") == api.token:
+                token_path.unlink()
+        except FileNotFoundError:
+            logger.debug("Internal API token already removed")
+        except OSError:
+            logger.warning("Failed to remove internal API token", exc_info=True)
+
     async def start(self) -> int:
         """Start main agent + all sub-agents. Blocks until main agent exits."""
         self._running = True
@@ -145,10 +175,7 @@ class AgentSupervisor:
             docker_mode=self._main_config.docker.enabled,
         )
         self._internal_api.set_health_ref(self._health)
-        started = await self._internal_api.start()
-        if not started:
-            msg = "Internal agent API failed to start"
-            raise RuntimeError(msg)
+        await self._start_api(self._internal_api)
         logger.info("InterAgentBus and internal API started")
 
         # Initialize task hub (background task delegation)
@@ -285,14 +312,12 @@ class AgentSupervisor:
         whole service. Sub-agents retry any crash up to ``_MAX_RESTART_RETRIES``
         times.
         """
-        error_msg = f"{type(exc).__name__}: {exc}"
+        error_msg = redact_error_text(f"{type(exc).__name__}: {exc}")
         health.mark_crashed(error_msg)
 
         if name == "main":
             if not _is_transient(exc):
-                logger.exception(
-                    "Main agent crashed (fatal), terminating supervisor: %s", error_msg
-                )
+                logger.error("Main agent crashed (fatal), terminating supervisor: %s", error_msg)
                 self._main_ready.set()  # unblock sub-agent startup if still waiting
                 self._main_done.set()
                 return stack, retry_count, True
@@ -307,7 +332,7 @@ class AgentSupervisor:
             )
             return stack, retry_count, False
 
-        logger.exception(
+        logger.error(
             "Agent '%s' crashed (attempt %d/%d): %s",
             name,
             retry_count,
@@ -316,7 +341,7 @@ class AgentSupervisor:
         )
 
         if retry_count > _MAX_RESTART_RETRIES:
-            logger.exception(
+            logger.error(
                 "Agent '%s' exceeded max retries (%d), giving up",
                 name,
                 _MAX_RESTART_RETRIES,
@@ -502,25 +527,33 @@ class AgentSupervisor:
             if sub_cfg.name not in self._stacks:
                 await self._start_sub_agent(sub_cfg)
 
-    async def _start_sub_agent(self, sub_cfg: SubAgentConfig) -> None:
+    def _sub_config(self, sub_cfg: SubAgentConfig) -> AgentConfig | None:
+        agent_home = self._main_paths.ductor_home / "agents" / sub_cfg.name
+        try:
+            return merge_sub_agent_config(self._main_config, sub_cfg, agent_home)
+        except (OSError, ValueError):
+            logger.warning("Rejected invalid sub-agent configuration")
+            return None
+
+    async def _start_sub_agent(self, sub_cfg: SubAgentConfig) -> bool:
         """Create and start a new sub-agent."""
         name = sub_cfg.name
         if name == "main":
             logger.warning("Cannot create sub-agent named 'main' — reserved")
-            return
+            return False
 
-        agent_home = self._main_paths.ductor_home / "agents" / name
-        config = merge_sub_agent_config(self._main_config, sub_cfg, agent_home)
-
+        config = self._sub_config(sub_cfg)
+        if config is None:
+            return False
         try:
             stack = await AgentStack.create(name, config)
         except Exception:
             logger.exception("Failed to create sub-agent '%s'", name)
-            return
+            return False
 
         # Workspace init creates config.json from config.example (main defaults).
         # Overwrite model/provider/effort so the on-disk config matches agents.json.
-        config_path = agent_home / "config" / "config.json"
+        config_path = Path(config.ductor_home) / "config" / "config.json"
         if config_path.exists():
             await update_config_file_async(
                 config_path,
@@ -544,7 +577,8 @@ class AgentSupervisor:
         if self._shared_knowledge:
             await self._shared_knowledge.sync_agent(stack.paths.mainmemory_path)
 
-        logger.info("Sub-agent '%s' started (home=%s)", name, agent_home)
+        logger.info("Sub-agent '%s' started", name)
+        return True
 
     async def stop_agent(self, name: str) -> None:
         """Stop a sub-agent gracefully."""
@@ -582,7 +616,8 @@ class AgentSupervisor:
         if match is None:
             return f"Agent '{name}' not found in agents.json."
 
-        await self._start_sub_agent(match)
+        if not await self._start_sub_agent(match):
+            return "Could not start the agent. Check its configuration."
         return f"Agent '{name}' started."
 
     async def restart_agent(self, name: str) -> str:
@@ -598,7 +633,8 @@ class AgentSupervisor:
         if name in self._stacks:
             await self.stop_agent(name)
 
-        await self._start_sub_agent(match)
+        if not await self._start_sub_agent(match):
+            return "Could not start the agent. Check its configuration."
         return f"Agent '{name}' restarted."
 
     # -- FileWatcher callback -----------------------------------------------
@@ -628,9 +664,10 @@ class AgentSupervisor:
                     continue
 
                 # Rebuild config and compare credentials
-                agent_home = self._main_paths.ductor_home / "agents" / name
-                new_config = merge_sub_agent_config(self._main_config, sub_cfg, agent_home)
-                if _config_changed(new_config, existing.config):
+                new_config = self._sub_config(sub_cfg)
+                if new_config is None:
+                    await self.stop_agent(name)
+                elif _config_changed(new_config, existing.config):
                     logger.info("agents.json: agent '%s' config changed, restarting", name)
                     await self.stop_agent(name)
                     await self._start_sub_agent(sub_cfg)
@@ -738,6 +775,6 @@ class AgentSupervisor:
 
         # Stop internal API
         if self._internal_api:
-            await self._internal_api.stop()
+            await self._stop_api(self._internal_api)
 
         logger.info("AgentSupervisor stopped (all agents shut down)")

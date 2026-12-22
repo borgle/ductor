@@ -1,8 +1,11 @@
 {
-    "_comment": "Full example config showing all features. Copy to ~/.ductor/config/config.json and adjust.",
+    "_comment": "Example settings. Use ductor onboarding first. Review access controls before editing ~/.ductor/config/config.json.",
     "log_level": "INFO",
     "provider": "claude",
     "model": "sonnet",
+    "codex_local_models": {},
+    "omp_models": {},
+    "omp_allow_tools": false,
     "language": "en",
     "ductor_home": "~/.ductor",
     "user_timezone": "Europe/Berlin",
@@ -19,8 +22,24 @@
     "reasoning_effort": "medium",
     "file_access": "all",
     "append_system_prompt_files": [],
+    "_comment_cli_cwd": "Optional absolute host directory for provider CLIs. Topic roots take priority. Named sessions and Docker keep the agent workspace.",
+    "cli_cwd": null,
+    "_comment_operator": "Host management is opt-in. Set the same Telegram IDs in telegram_operator_ids and allowed_user_ids. Only use Telegram, with direct API and webhooks off.",
+    "telegram_operator_ids": [],
+    "file_management_enabled": false,
+    "file_git_projects": [],
+    "_comment_claude_accounts": "Optional alias to private Claude profile directory mapping. Set claude_account to the active alias. Requires Telegram operator mode.",
+    "claude_accounts": {},
+    "claude_account": "",
+    "_comment_personas": "Optional trusted Claude agent name to instruction mapping, selected via /persona. Enable persona_prompt to ask before the first turn.",
+    "personas": {},
+    "persona_prompt": false,
+    "_comment_managed_topics": "Optional Linux-only guest topics using dedicated service accounts. See docs/modules/operators.md before enabling.",
+    "managed_topics": [],
     "_comment_project_roots": "Per-topic working dirs. Key: topic name, '<chat_id>:<topic_id>', or '<topic_id>'; value: directory path (~ expanded). Example: {\"my-project\": \"~/code/my-project\"}. Ignored in Docker mode and for named sessions.",
     "project_roots": {},
+    "_comment_project_picker": "Opt in to operator-only Telegram topic project selection with /repo or /folder. Requires project_roots and explicit operator IDs.",
+    "project_picker_enabled": false,
     "gemini_api_key": "null",
     "transport": "telegram",
     "transports": ["telegram"],
@@ -28,6 +47,8 @@
     "allowed_user_ids": [123456789],
     "allowed_group_ids": [-1001234567890, -1009876543210],
     "group_mention_only": false,
+    "group_quiet": "off",
+    "group_media_error_notify": true,
     "matrix": {
         "homeserver": "https://matrix-client.matrix.org",
         "user_id": "@your_bot:matrix.org",
@@ -63,6 +84,8 @@
         "container_name": "ductor-sandbox",
         "auto_build": true,
         "mount_host_cache": false,
+        "mount_grok_home": false,
+        "mount_opencode_home": false,
         "mounts": ["/home/you/projects"],
         "published_ports": [],
         "extras": ["ffmpeg", "pandoc", "matplotlib", "pandas"]
@@ -86,6 +109,10 @@
                 "quiet_end": 7
             }
         ]
+    },
+    "memory_guard": {
+        "warn_bytes": 65536,
+        "max_inject_bytes": 0
     },
     "cleanup": {
         "enabled": true,
@@ -116,6 +143,7 @@
         "gemini": [],
         "antigravity": [],
         "grok": [],
+        "opencode": [],
         "pi": []
     },
     "image": {"max_dimension": 2000, "output_format": "webp", "quality": 85},
@@ -139,7 +167,9 @@
         "max_parallel": 5,
         "timeout_seconds": 3600.0,
         "finished_retention_hours": 168,
-        "finished_keep_last": 100
+        "finished_keep_last": 100,
+        "progress_updates": false,
+        "progress_interval_seconds": 30
     },
     "cron_delivery_retry": {
         "enabled": false,

@@ -173,6 +173,13 @@ def test_registry_provider_for_antigravity() -> None:
     assert reg.provider_for("antigravity-default") == "antigravity"
 
 
+def test_registry_provider_for_opencode_slash_model() -> None:
+    reg = ModelRegistry()
+    assert reg.provider_for("opencode/claude-sonnet-4-5") == "opencode"
+    assert reg.provider_for("anthropic/claude-opus-5") == "opencode"
+    assert reg.provider_for("gemini/gemini-3-pro") == "opencode"
+
+
 def test_streaming_config_fields() -> None:
     s = StreamingConfig(enabled=False, min_chars=100)
     assert s.enabled is False
@@ -314,3 +321,16 @@ def test_update_config_file_does_not_log_values(
 
     assert "SUPERSECRET-TOKEN" not in caplog.text
     assert "api" in caplog.text
+
+
+def test_cli_cwd_requires_existing_absolute_directory(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    assert AgentConfig().cli_cwd is None
+    assert AgentConfig(cli_cwd="~").cli_cwd == str(tmp_path.resolve())
+    for invalid in ("", "relative", str(tmp_path / "missing")):
+        with pytest.raises(ValidationError, match="cli_cwd"):
+            AgentConfig(cli_cwd=invalid)

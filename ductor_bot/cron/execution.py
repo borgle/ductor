@@ -12,14 +12,21 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from shutil import which
 
+from ductor_bot.claude_accounts import claude_account_env
+from ductor_bot.cli.antigravity_events import agy_input, parse_agy_result
+from ductor_bot.cli.antigravity_provider import agy_command
 from ductor_bot.cli.codex_events import parse_codex_jsonl
 from ductor_bot.cli.codex_utils import split_codex_model_id
 from ductor_bot.cli.gemini_events import parse_gemini_json
 from ductor_bot.cli.gemini_utils import find_gemini_cli
 from ductor_bot.cli.grok_events import parse_grok_json
+from ductor_bot.cli.omp_provider import omp_command, parse_omp_result
+from ductor_bot.cli.opencode_events import parse_opencode_json
 from ductor_bot.cli.param_resolver import TaskExecutionConfig
 from ductor_bot.cli.pi_events import parse_pi_json
 from ductor_bot.cli.pi_utils import pi_effort, split_pi_model_id
+from ductor_bot.cli.types import CLIResponse
+from ductor_bot.infra.env_secrets import clear_inherited_routing
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
 
@@ -34,6 +41,8 @@ class OneShotCommand:
     stdin_input: bytes | None = None
     env_overrides: dict[str, str] = field(default_factory=dict)
     cleanup_paths: list[Path] = field(default_factory=list)
+    claude_account_dir: str | None = None
+    omp_session_id: str | None = None
 
 
 def build_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
@@ -111,6 +120,26 @@ def parse_grok_result(stdout: bytes) -> str:
     return raw[:2000]
 
 
+def _opencode_turn(stdout: bytes, code: int | None) -> CLIResponse:
+    text, _, _, _, _, failed, _ = parse_opencode_json(stdout.decode(errors="replace").strip())
+    if code != 0 or failed or not text:
+        return CLIResponse(is_error=True, result="OpenCode did not complete this task.")
+    return CLIResponse(result=text)
+
+
+def _structured_result(
+    provider: str,
+    stdout: bytes,
+    code: int | None,
+    session_id: str | None,
+) -> CLIResponse:
+    if provider == "omp":
+        return parse_omp_result(stdout, code, session_id or "")
+    if provider == "antigravity":
+        return parse_agy_result(stdout, code)
+    return _opencode_turn(stdout, code)
+
+
 def parse_pi_result(stdout: bytes) -> str:
     """Extract result text from Pi CLI JSONL output."""
     if not stdout:
@@ -128,6 +157,8 @@ def parse_pi_result(stdout: bytes) -> str:
 
 def parse_result(provider: str, stdout: bytes) -> str:
     """Extract result text from provider-specific CLI output."""
+    if provider in ("omp", "opencode", "antigravity"):
+        return _structured_result(provider, stdout, 0, None).result if provider != "omp" else ""
     parser = _RESULT_PARSERS.get(provider, parse_claude_result)
     return parser(stdout)
 
@@ -157,7 +188,7 @@ def _build_claude_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotC
     # Add extra CLI parameters
     cmd.extend(exec_config.cli_parameters)
     cmd += ["--", prompt]
-    return OneShotCommand(cmd=cmd)
+    return OneShotCommand(cmd=cmd, claude_account_dir=exec_config.claude_account_dir)
 
 
 def _build_gemini_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
@@ -251,6 +282,39 @@ def _build_grok_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCom
     return OneShotCommand(cmd=cmd, cleanup_paths=cleanup)
 
 
+# Keep untrusted prompts out of CLI option parsing and process listings.
+def _build_opencode_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
+    """Build an opencode CLI command for one-shot cron execution."""
+    cli = which("opencode")
+    if not cli:
+        return None
+    cmd = [cli, "run"]
+    if exec_config.model:
+        cmd += ["--model", exec_config.model]
+    if exec_config.permission_mode == "bypassPermissions":
+        cmd.append("--auto")
+    cmd += ["--format", "json"]
+    cmd.extend(exec_config.cli_parameters)
+
+    return OneShotCommand(cmd=cmd, stdin_input=prompt.encode())
+
+
+def _build_agy_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
+    cli = which("agy")
+    if not cli:
+        return None
+    cmd = agy_command(cli, exec_config)
+    return OneShotCommand(cmd=cmd, stdin_input=agy_input(prompt).encode())
+
+
+def _build_omp_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
+    cli = which("omp")
+    if not cli or exec_config.cli_parameters:
+        return None
+    cmd, session_id = omp_command(cli, exec_config.model, exec_config.reasoning_effort, tools=False)
+    return OneShotCommand(cmd=cmd, stdin_input=prompt.encode(), omp_session_id=session_id)
+
+
 def _build_pi_cmd(exec_config: TaskExecutionConfig, prompt: str) -> OneShotCommand | None:
     """Build a Pi CLI command for one-shot cron execution (prompt via stdin)."""
     cli = which("pi")
@@ -280,6 +344,9 @@ _CMD_BUILDERS: dict[str, _CmdBuilder] = {
     "gemini": _build_gemini_cmd,
     "codex": _build_codex_cmd,
     "grok": _build_grok_cmd,
+    "opencode": _build_opencode_cmd,
+    "antigravity": _build_agy_cmd,
+    "omp": _build_omp_cmd,
     "pi": _build_pi_cmd,
 }
 
@@ -319,7 +386,10 @@ async def execute_one_shot(
 ) -> OneShotExecutionResult:
     """Run one provider CLI command with timeout and normalized status/result."""
     stdin_input = one_shot.stdin_input
-    env = {**os.environ, **one_shot.env_overrides} if one_shot.env_overrides else None
+    env = {**os.environ, **one_shot.env_overrides}
+    clear_inherited_routing(env)
+    if one_shot.claude_account_dir is not None:
+        env = claude_account_env(env, one_shot.claude_account_dir)
     try:
         proc = await asyncio.create_subprocess_exec(
             *one_shot.cmd,
@@ -346,6 +416,18 @@ async def execute_one_shot(
             await proc.wait()
             raise
 
+        if provider in ("omp", "opencode", "antigravity"):
+            parsed = _structured_result(provider, stdout, proc.returncode, one_shot.omp_session_id)
+            stdout = stderr = b""
+            if not timed_out:
+                return OneShotExecutionResult(
+                    status=f"error:{provider}" if parsed.is_error else "success",
+                    result_text=parsed.result,
+                    stdout=stdout,
+                    stderr=stderr,
+                    returncode=proc.returncode,
+                    timed_out=False,
+                )
         if timed_out:
             return OneShotExecutionResult(
                 status="error:timeout",

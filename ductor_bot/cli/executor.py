@@ -10,9 +10,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncGenerator, Callable
+import os
+from collections.abc import AsyncGenerator, Callable, Mapping
 from dataclasses import dataclass
 
+from ductor_bot.claude_accounts import claude_account_env
+from ductor_bot.cli._log_redact import redact_error_text
 from ductor_bot.cli.base import (
     _IS_WINDOWS,
     CLIConfig,
@@ -22,35 +25,22 @@ from ductor_bot.cli.base import (
 from ductor_bot.cli.stream_events import ResultEvent, StreamEvent
 from ductor_bot.cli.timeout_controller import TimeoutController
 from ductor_bot.cli.types import CLIResponse, task_id_from_label
+from ductor_bot.infra.env_secrets import clear_inherited_routing, load_env_secrets
 from ductor_bot.infra.platform import CREATION_FLAGS as _CREATION_FLAGS
 from ductor_bot.infra.process_tree import force_kill_process_tree
 
 logger = logging.getLogger(__name__)
 
 
-def build_subprocess_env(config: CLIConfig) -> dict[str, str] | None:
-    """Build environment dict with agent identification vars.
+def build_subprocess_env(
+    config: CLIConfig, *, base_env: Mapping[str, str] | None = None
+) -> dict[str, str]:
+    """Merge the agent's secrets with host/provider settings and trusted identity."""
+    env = dict(os.environ if base_env is None else base_env)
+    for key, value in load_env_secrets(config.ductor_home / ".env").items():
+        env.setdefault(key, value)
 
-    Returns None if no extra vars are needed (avoids inheriting a stripped env).
-    For non-Docker execution, the subprocess inherits the parent env plus the
-    agent identification variables.  User secrets from ``~/.ductor/.env`` are
-    merged in without overriding existing variables.
-    """
-    import os
-    from pathlib import Path
-
-    from ductor_bot.infra.env_secrets import load_env_secrets
-
-    env = os.environ.copy()
-
-    # Merge user secrets (low priority — never override existing vars).
-    working_dir = Path(config.working_dir)
-    ductor_home = working_dir.parent if working_dir.name == "workspace" else working_dir
-    env_file = ductor_home / ".env"
-    for key, value in load_env_secrets(env_file).items():
-        if key not in env:
-            env[key] = value
-
+    clear_inherited_routing(env)
     env["DUCTOR_AGENT_NAME"] = config.agent_name
     env["DUCTOR_AGENT_ROLE"] = "main" if config.agent_name == "main" else "sub"
     env["DUCTOR_INTERAGENT_PORT"] = str(config.interagent_port)
@@ -65,17 +55,10 @@ def build_subprocess_env(config: CLIConfig) -> dict[str, str] | None:
         env["DUCTOR_TRANSCRIBE_COMMAND"] = config.transcribe_command
     if config.video_transcribe_command:
         env["DUCTOR_VIDEO_TRANSCRIBE_COMMAND"] = config.video_transcribe_command
-    working_dir = Path(config.working_dir)
-    ductor_home = working_dir.parent if working_dir.name == "workspace" else working_dir
-    env["DUCTOR_HOME"] = str(ductor_home)
-    # Shared knowledge is always at the main agent's home level.
-    # For main: ductor_home itself. For sub-agents: ../../ from agents/<name>/.
-    if config.agent_name == "main":
-        env["DUCTOR_SHARED_MEMORY_PATH"] = str(ductor_home / "SHAREDMEMORY.md")
-    else:
-        # Sub-agent home is <main_home>/agents/<name>/
-        main_home = ductor_home.parent.parent
-        env["DUCTOR_SHARED_MEMORY_PATH"] = str(main_home / "SHAREDMEMORY.md")
+    env["DUCTOR_HOME"] = str(config.ductor_home)
+    env["DUCTOR_SHARED_MEMORY_PATH"] = str(config.main_home / "SHAREDMEMORY.md")
+    if config.provider == "claude" and config.claude_account_dir is not None:
+        return claude_account_env(env, config.claude_account_dir)
     return env
 
 
@@ -113,12 +96,10 @@ PostHandler = Callable[[SubprocessResult], AsyncGenerator[StreamEvent, None]]
 async def _default_post_handler(result: SubprocessResult) -> AsyncGenerator[StreamEvent, None]:
     """Yield an error ``ResultEvent`` when the process exited non-zero."""
     if result.process.returncode != 0:
-        stderr_text = (
-            result.stderr_bytes.decode(errors="replace")[:2000] if result.stderr_bytes else ""
-        )
+        stderr_text = redact_error_text(result.stderr_bytes.decode(errors="replace"))
         yield ResultEvent(
             type="result",
-            result=stderr_text[:500],
+            result=stderr_text,
             is_error=True,
             returncode=result.process.returncode,
         )
@@ -229,7 +210,6 @@ async def _stream_with_timeout(
                 if not line_bytes:
                     break
                 line = line_bytes.decode(errors="replace").rstrip()
-                logger.debug("Stream line: %s", line[:120])
                 async for event in line_handler(line):
                     yield event
 
@@ -259,7 +239,6 @@ async def _stream_with_controller(
                             return  # EOF
                         tc.record_activity()
                         line = line_bytes.decode(errors="replace").rstrip()
-                        logger.debug("Stream line: %s", line[:120])
                         async for event in line_handler(line):
                             yield event
             except TimeoutError:

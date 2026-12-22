@@ -6,6 +6,8 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from ductor_bot.cli.auth import provider_available
+from ductor_bot.cli.opencode_aliases import expand_opencode_model_alias
 from ductor_bot.config import (
     _GEMINI_ALIASES,
     ANTIGRAVITY_MODELS,
@@ -16,11 +18,16 @@ from ductor_bot.config import (
     get_gemini_models,
     get_grok_models,
     get_grok_models_ordered,
+    get_opencode_default_model,
+    get_opencode_models,
+    get_opencode_models_ordered,
+    get_opencode_recent_models,
     get_pi_models,
     get_pi_models_ordered,
     set_antigravity_models,
     set_gemini_models,
     set_grok_models,
+    set_opencode_models,
     set_pi_models,
 )
 
@@ -32,6 +39,18 @@ if TYPE_CHECKING:
     from ductor_bot.config import AgentConfig
 
 logger = logging.getLogger(__name__)
+
+
+def _opencode_default_model() -> str:
+    """Return the user's default opencode model (config > recent > discovered)."""
+    default = get_opencode_default_model()
+    if default:
+        return default
+    recent = get_opencode_recent_models()
+    if recent:
+        return recent[0]
+    ordered = get_opencode_models_ordered()
+    return ordered[0] if ordered else ""
 
 
 class ProviderManager:
@@ -87,9 +106,7 @@ class ProviderManager:
             return "Antigravity"
         if provider == "grok":
             return "Grok Build"
-        if provider == "pi":
-            return "Pi"
-        return "Codex"
+        return {"opencode": "OpenCode", "omp": "Oh My Pi", "pi": "Pi"}.get(provider, "Codex")
 
     # -- Auth / init ----------------------------------------------------------
 
@@ -105,7 +122,9 @@ class ProviderManager:
         installed = auth_status_enum.INSTALLED
 
         for provider, result in auth_results.items():
-            if result.status == authenticated:
+            if provider == "omp" and result.status == installed:
+                logger.info("Oh My Pi installed, login checked by the CLI at execution")
+            elif result.status == authenticated:
                 logger.info("Provider [%s]: authenticated", provider)
             elif result.status == installed:
                 logger.warning("Provider [%s]: installed but NOT authenticated", provider)
@@ -113,7 +132,9 @@ class ProviderManager:
                 logger.info("Provider [%s]: not found", provider)
 
         self._available_providers = frozenset(
-            name for name, res in auth_results.items() if res.is_authenticated
+            name
+            for name, res in auth_results.items()
+            if provider_available(self._config, name, res)
         )
         cli_service.update_available_providers(self._available_providers)
 
@@ -145,6 +166,11 @@ class ProviderManager:
         set_grok_models(models)
         self.refresh_known_model_ids()
 
+    def on_opencode_models_refresh(self, models: tuple[str, ...]) -> None:
+        """Callback for OpencodeCacheObserver: update model registry."""
+        set_opencode_models(models)
+        self.refresh_known_model_ids()
+
     def on_pi_models_refresh(self, models: tuple[str, ...]) -> None:
         """Callback for PiCacheObserver: update model registry."""
         set_pi_models(models)
@@ -171,40 +197,51 @@ class ProviderManager:
             | get_gemini_models()
             | get_antigravity_models()
             | get_grok_models()
+            | get_opencode_models()
             | get_pi_models()
+            | frozenset(self._config.codex_local_models)
+            | frozenset(self._config.omp_models)
         )
 
     def resolve_runtime_target(self, requested_model: str | None = None) -> tuple[str, str]:
         """Resolve requested model to the effective ``(model, provider)`` pair."""
         model_name = requested_model or self._config.model
-        return model_name, self._models.provider_for(model_name)
+        return model_name, self._models.resolve_provider(
+            model_name, default_model=self._config.model, provider=self._config.provider
+        )
 
     def is_known_model(self, candidate: str) -> bool:
         """Return True if *candidate* is a recognized model ID for any provider."""
+        candidate = expand_opencode_model_alias(candidate)
         if candidate in self._known_model_ids:
+            return True
+        if "/" in candidate and ModelRegistry.provider_for(candidate) == "opencode":
             return True
         codex = self._codex_cache_fn() if self._codex_cache_fn else None
         return bool(codex and codex.validate_model(candidate))
 
-    def default_model_for_provider(self, provider: str) -> str:  # noqa: PLR0911
+    def default_model_for_provider(self, provider: str) -> str:  # noqa: C901, PLR0911
         """Return the default model ID for a provider, or empty string if unknown."""
         if provider == "claude":
             return self._config.model if self._config.provider == "claude" else "sonnet"
         if provider == "grok":
             return self._config.model if self._config.provider == "grok" else "grok-4.5"
+        if provider == "opencode":
+            return _opencode_default_model()
+        if provider == "omp":
+            return next(iter(self._config.omp_models), "")
+        if provider == "pi":
+            if self._config.provider == "pi":
+                return self._config.model
+            ordered = get_pi_models_ordered()
+            return ordered[0] if ordered else ""
         if provider == "codex":
             codex = self._codex_cache_fn() if self._codex_cache_fn else None
             if codex:
                 for m in codex.models:
                     if m.is_default:
                         return m.id
-            return ""
-        if provider == "pi":
-            if self._config.provider == "pi":
-                return self._config.model
-            ordered = get_pi_models_ordered()
-            return ordered[0] if ordered else ""
-        # gemini has no static default; unknown providers fall through to "".
+        # Gemini and Codex without a cached default fall through to "".
         return {"antigravity": "antigravity-default"}.get(provider, "")
 
     def resolve_session_directive(self, key: str) -> tuple[str, str] | None:
@@ -215,7 +252,12 @@ class ProviderManager:
         - known model   (``@opus``)  -> (inferred_provider, model)
         - unknown                    -> None
         """
-        if key in ("claude", "codex", "gemini", "antigravity", "grok", "pi"):
+        canonical_key = expand_opencode_model_alias(key)
+        if canonical_key != key:
+            return "opencode", canonical_key
+        if key == "omp" and not self._config.omp_models:
+            return None
+        if key in ("claude", "codex", "gemini", "antigravity", "grok", "opencode", "omp", "pi"):
             return key, self.default_model_for_provider(key)
         if self.is_known_model(key):
             provider = self._models.provider_for(key)
@@ -238,6 +280,8 @@ class ProviderManager:
             "codex": ("Codex", "#10B981"),
             "antigravity": ("Antigravity", "#3B82F6"),
             "grok": ("Grok Build", "#111827"),
+            "opencode": ("OpenCode", "#22C55E"),
+            "omp": ("Oh My Pi", "#E9752D"),
             "pi": ("Pi", "#F59E0B"),
         }
         providers: list[dict[str, object]] = []
@@ -252,11 +296,16 @@ class ProviderManager:
             elif pid == "codex":
                 cache = codex_cache_obs.get_cache() if codex_cache_obs else None
                 models = [m.id for m in cache.models] if cache and cache.models else []
+                models.extend(self._config.codex_local_models)
             elif pid == "antigravity":
                 antigravity = get_antigravity_models()
                 models = sorted(antigravity) if antigravity else sorted(ANTIGRAVITY_MODELS)
             elif pid == "grok":
                 models = list(get_grok_models_ordered())
+            elif pid == "omp":
+                models = list(self._config.omp_models)
+            elif pid == "opencode":
+                models = list(get_opencode_models_ordered())
             elif pid == "pi":
                 models = list(get_pi_models_ordered())
             else:

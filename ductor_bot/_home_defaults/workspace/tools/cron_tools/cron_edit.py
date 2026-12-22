@@ -96,7 +96,7 @@ def _parse_args() -> argparse.Namespace:
     parser.add_argument("--timezone", help="IANA timezone for this job (e.g. 'Europe/Berlin')")
     parser.add_argument(
         "--provider",
-        choices=["claude", "codex", "gemini", "grok"],
+        choices=["claude", "codex", "gemini", "grok", "opencode"],
         help="Provider override for this job.",
     )
     parser.add_argument(
@@ -193,6 +193,11 @@ def _parse_args() -> argparse.Namespace:
         "--no-silent-on-success",
         action="store_true",
         help="Always deliver results, even on success (default).",
+    )
+    parser.add_argument(
+        "--inject-into-session",
+        action=argparse.BooleanOptionalAction,
+        help="Provide delivered reports to the next user turn in this chat/topic.",
     )
     return parser.parse_args()
 
@@ -337,6 +342,12 @@ def _apply_updates(args: argparse.Namespace, job: dict[str, Any]) -> tuple[list[
         job["topic_id"] = None
         updated_fields.append("topic_id (cleared)")
 
+    if args.inject_into_session is not None and args.inject_into_session != job.get(
+        "inject_into_session", False
+    ):
+        job["inject_into_session"] = args.inject_into_session
+        updated_fields.append("inject_into_session")
+
     if args.silent_on_success and not job.get("silent_on_success", False):
         job["silent_on_success"] = True
         updated_fields.append("silent_on_success")
@@ -419,6 +430,7 @@ def main() -> None:
             args.clear_dependency,
             args.enable,
             args.disable,
+            args.inject_into_session is not None,
             args.silent_on_success,
             args.no_silent_on_success,
         ]

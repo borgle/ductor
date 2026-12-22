@@ -2,7 +2,35 @@
 
 # -- Session management -------------------------------------------------------
 
+[persona]
+label = "Peran Claude"
+choose = "Pilih peran Claude untuk percakapan ini."
+none = "Tanpa peran"
+selected = "Peran Claude untuk percakapan ini: {name}."
+failed = "Pilihan gagal disimpan. Buka kembali /persona."
+
+[setup]
+busy = "Agen sedang sibuk. Coba lagi nanti."
+expired = "Pilihan kedaluwarsa. Buka kembali menu."
+
+[project]
+label = "Proyek topik"
+choose = "Pilih proyek untuk topik ini. Mengganti folder akan memulai sesi baru untuk semua penyedia."
+workspace = "Ruang kerja bersama"
+failed = "Proyek tidak tersedia. Pilih lagi dengan /repo."
+selected = "Proyek yang dipilih untuk topik ini: {name}."
+
+[managed_topic]
+unavailable = "Topik ini sementara tidak tersedia. Coba lagi nanti."
+
+[account]
+current = "Akun Claude saat ini: {alias}. Pilih akun untuk permintaan bot utama berikutnya."
+selected = "Permintaan Claude berikutnya akan menggunakan {alias}."
+expired = "Pilihan kedaluwarsa. Buka kembali /account."
+failed = "Gagal beralih akun. Periksa profil dan status masuk di server."
+
 [session]
+model_unavailable = "Codex tidak dapat menggunakan {model} dengan akun ini. Pilih model lain melalui /model. Sesi Anda tetap tersimpan."
 error_header = "**Error Sesi**"
 error_body = """\
 [{model}] Terjadi kesalahan.
@@ -94,6 +122,7 @@ interrupted_body = "Sebuah tugas terputus saat restart.\n`{preview}`\nSilakan ki
 # -- Memory --------------------------------------------------------------------
 
 [memory]
+size_warning = "Ukuran MAINMEMORY.md mencapai {size} byte. Pertimbangkan untuk meringkas entri lama."
 header = "**Memori Utama**"
 empty = "Kosong. Agen akan membangun memori saat Anda berinteraksi."
 empty_tip = "*Tips: Minta agen Anda untuk \"mengingat\" sesuatu untuk memulai.*"
@@ -231,19 +260,26 @@ resume_msg_other = "pesan"
 
 no_auth = "Tidak ada provider yang terautentikasi.\nJalankan `claude auth`, `codex auth`, atau autentikasi di `gemini` untuk memulai."
 pick_provider = "Pilih provider:"
-pick_underlying = "Pilih provider {provider}:"
-underlying_line = "Provider: `{underlying}`"
 select_claude = "Pilih model Claude:"
 select_gemini = "Pilih model Gemini:"
 select_codex = "Pilih model Codex:"
 select_antigravity = "Pilih model Antigravity:"
 select_grok = "Pilih model Grok Build:"
-select_pi = "Pilih model Pi:"
+select_opencode = "Pilih model OpenCode:"
+select_omp = "Pilih model Oh My Pi:"
 no_codex = "Tidak ada model Codex yang tersedia."
 no_gemini = "Tidak ada model Gemini yang ditemukan dari file lokal Gemini CLI."
+no_opencode = "Belum ada model OpenCode yang ditemukan."
 thinking_level = "Tingkat berpikir untuk {model}:"
 unknown_action = "Tindakan tidak dikenal."
 btn_back = "<< Kembali"
+switched_while_busy = "**Model beralih.** Proses saat ini masih berjalan — model baru berlaku untuk pesan berikutnya."
+
+# -- Cron selector -------------------------------------------------------------
+
+pick_underlying = "Pilih provider {provider}:"
+underlying_line = "Provider: `{underlying}`"
+select_pi = "Pilih model Pi:"
 btn_all_models = "Semua model"
 page_indicator = "Halaman {page}/{total}"
 filter_indicator = "Filter: `{query}` — {count} ditemukan"
@@ -255,32 +291,6 @@ btn_search = "Cari"
 btn_clear = "Hapus filter"
 btn_cancel = "Batal"
 search_prompt = "Ketik kata kunci untuk memfilter model {provider}.\nAtau gunakan `/model {provider} <kata kunci>`."
-switched_while_busy = "**Model beralih.** Proses saat ini masih berjalan — model baru berlaku untuk pesan berikutnya."
-
-# -- Cron selector -------------------------------------------------------------
-
-[cli]
-header = "**Versi CLI Provider**"
-line_not_installed = "{label}: belum terpasang"
-line_installable = "{label}: belum terpasang (ketuk Instal)"
-line_update = "{label}: {current} -> {latest} tersedia"
-line_current = "{label}: {version} (terbaru)"
-line_unknown_latest = "{label}: {version}"
-tap_hint = "Ketuk CLI untuk memasang atau memperbarui. `Refresh` memeriksa ulang."
-btn_not_installed = "{label} — belum terpasang"
-btn_install = "Instal {label}"
-btn_update = "{label} {current} ⬆ {latest}"
-btn_current = "{label} {version}"
-btn_refresh = "Segarkan"
-unknown_provider = "CLI provider tidak dikenal: {provider}"
-not_installed = "{label} belum terpasang."
-manual = "{label}: instalasi/pembaruan otomatis tidak didukung. {hint}"
-no_update = "{label} sudah memakai {version}."
-installed = "{label} {version} terpasang."
-upgraded = "{label} diperbarui ke {version}."
-unknown_action = "Tindakan tidak dikenal."
-
-usage = "Penggunaan: `/cli [list|install|upgrade|refresh] [provider]`"
 [cron]
 header = "**Tugas Terjadwal**"
 empty = "Tidak ada cron job yang dikonfigurasi."
@@ -302,21 +312,47 @@ all_disabled = "Semua cron job dinonaktifkan."
 already_enabled = "Semua cron job sudah aktif."
 already_disabled = "Semua cron job sudah dinonaktifkan."
 toggled = "'{title}' {state}."
+state_enabled = "diaktifkan"
+state_disabled = "dinonaktifkan"
+last_run = " | terakhir: {status}"
+delivery_failed = " (pengiriman gagal)"
 list_changed = "Daftar cron berubah. Silakan coba lagi."
 unknown_action = "Tindakan tidak dikenal. Daftar cron disegarkan."
 
 # -- Welcome (Telegram) -------------------------------------------------------
 
-[welcome]
-header = "**Selamat datang di ductor.dev{name}!**"
-tagline = """\
-Deploy dari saku Anda. Otomatisasi dari sofa Anda.
-Claude Code, Codex & Gemini -- langsung dari Telegram."""
-hint_model = "/model — ganti model"
-hint_info = "/info — dokumen & tautan"
-hint_help = "/help — semua perintah"
+[skills]
+help = "Lihat keahlian lokal"
+available = "{count} keahlian lokal"
+local = "Pilih grup. Keahlian bawaan CLI tidak ditampilkan."
+copy = "Ketuk perintah untuk menyalin. Tempel, tambahkan permintaan, lalu kirim."
+manual = "Hanya manual"
+empty = "Tidak ada keahlian lokal."
+unknown = "Keahlian tidak ditemukan."
 
-no_auth = "Belum ada CLI yang terautentikasi. Jalankan `claude auth`, `codex auth`, atau autentikasi di `gemini` untuk memulai."
+[menu]
+skills = "Keahlian"
+account = "Akun Claude"
+info = "Info"
+home = "Menu"
+open = "Buka menu"
+model = "Model"
+effort = "Penalaran"
+showfiles = "Berkas"
+status = "Status"
+sessions = "Sesi"
+tasks = "Tugas"
+cron = "Jadwal"
+help = "Bantuan"
+close = "Tutup"
+start = "Sambutan"
+where = "Lihat grup"
+leave = "Keluar dari grup"
+
+[welcome]
+header = "**Selamat datang di ductor{name}!**"
+tagline = "Kirim tugas di sini. Gunakan /menu untuk memilih model, membuka berkas, atau melihat progres."
+no_auth = "Masuk ke CLI yang didukung di server, lalu kirim /start lagi."
 auth_line = "{providers} terautentikasi.\nModel: **{model}**"
 
 btn_know = "Ayo saling mengenal!"
@@ -324,7 +360,7 @@ btn_system = "Lihat sistemnya!"
 btn_who = "Siapa kamu? Siapa aku?"
 
 prompt_know = """\
-Hei, saya baru menyiapkan ductor.dev dan ingin kamu mengenalku. \
+Hei, saya baru menyiapkan ductor dan ingin kamu mengenalku. \
 Tanyakan semua yang perlu kamu tahu agar kita bisa bekerja sama dengan baik -- \
 namaku, apa yang kulakukan, apa yang sedang kukerjakan, bagaimana aku suka berkomunikasi. \
 Simpan apa yang kamu pelajari ke memorimu."""
@@ -339,9 +375,9 @@ Kemudian tanya siapa aku dan apa yang perlu kubantuan."""
 # -- Info ----------------------------------------------------------------------
 
 [info]
-header = "**ductor.dev**"
+header = "**ductor**"
 version = "Versi: `{version}`"
-telegram_description = "Agen AI coding (Claude, Codex, Gemini) di Telegram.\nSesi bernama, memori persisten, cron job, webhook, streaming langsung."
+telegram_description = "Claude Code, Codex, Gemini, Antigravity, dan Grok Build di Telegram. Kelola obrolan, berkas, dan tugas terjadwal lewat /menu."
 matrix_description = "Agen AI coding (Claude, Codex, Gemini) di Matrix.\nSesi bernama, memori persisten, cron job, webhook, streaming langsung."
 slack_description = "Agen AI coding (Claude, Codex, Gemini) di Slack.\nSesi bernama, memori persisten, cron job, webhook, streaming langsung."
 
@@ -411,6 +447,7 @@ topic_reset = "Sesi baru untuk **{name}** ({provider})."
 # -- Transport-specific --------------------------------------------------------
 
 [telegram]
+download_failed = "File tidak dapat diunduh."
 group_rejected = "Bot ini tidak diizinkan untuk grup ini."
 channel_not_whitelisted = "Saluran ini tidak ada di whitelist, saya keluar."
 where_header = "**Lokasi**"
@@ -447,27 +484,47 @@ claude_single = "`/session <prompt>` — berjalan di Claude"
 claude_model = "`/session @opus <prompt>` — model spesifik"
 codex_single = "`/session <prompt>` — berjalan di Codex"
 grok_single = "`/session <prompt>` — berjalan di Grok Build"
+opencode_single = "`/session <prompt>` — berjalan di OpenCode"
+omp_single = "`/session <prompt>` — berjalan di Oh My Pi"
 gemini_single = "`/session <prompt>` — berjalan di Gemini"
 gemini_model = "`/session @flash <prompt>` — model spesifik"
 grok_model = "`/session @grok-4.5 <prompt>` — model spesifik"
 claude_multi = "`/session @opus <prompt>` — Claude (opus)"
 codex_multi = "`/session @codex <prompt>` — Codex"
 grok_multi = "`/session @grok <prompt>` — Grok Build"
-pi_single = "`/session <prompt>` — berjalan di Pi"
-pi_model = "`/session @pi <model> <prompt>` — model tertentu"
-pi_multi = "`/session @pi <prompt>` — Pi"
+opencode_multi = "`/session @opencode <prompt>` — OpenCode"
+omp_multi = "`/session @omp <prompt>` — Oh My Pi"
 gemini_multi = "`/session @flash <prompt>` — Gemini (flash)"
 explicit = "`/session @provider model <prompt>` — eksplisit"
 
 # -- File browser --------------------------------------------------------------
 
+pi_single = "`/session <prompt>` — berjalan di Pi"
+pi_model = "`/session @pi <model> <prompt>` — model tertentu"
+pi_multi = "`/session @pi <prompt>` — Pi"
 [file_browser]
 header = "**Penjelajah File**"
 directory_not_found = "Direktori tidak ditemukan."
 empty = "(kosong)"
 btn_back = "<< Kembali"
-btn_request_files = "Kirimkan saya file dari folder ini"
-file_request_prompt = "Daftarkan semua file di {dir}/ dan kirimkan yang saya minta. Kirimkan file menggunakan tag file."
+home = "Beranda"
+projects = "Proyek"
+files = "Berkas"
+upload = "Unggah di sini"
+download = "Unduh"
+manage = "Kelola"
+mkdir = "Folder baru"
+rename = "Ganti nama"
+move = "Pindahkan"
+copy = "Salin"
+paste = "Tempel di sini"
+trash = "Pindah ke sampah"
+confirm = "Konfirmasi"
+cancel = "Batal"
+complete = "Selesai."
+unavailable = "Tidak tersedia atau telah berubah. Buka kembali /files dan periksa izin proyek."
+reply_name = "Balas pesan ini dengan nama baru."
+reply_upload = "Balas pesan ini dengan satu dokumen (maks. 10 MiB)."
 
 # Matrix variant
 matrix_header = "**File Workspace**"
@@ -487,6 +544,7 @@ skipped = "Pembaruan dilewati."
 already_in_progress = "Pembaruan sedang berlangsung. Harap tunggu."
 in_progress = "Memperbarui ke {version}..."
 verification_failed = "Pembaruan tidak dapat memverifikasi versi baru yang terpasang (masih {version}) setelah percobaan ulang otomatis.{details}"
+import_failed = "Versi baru gagal dalam pemeriksaan awal. Bot tetap berjalan. Periksa instalasi sebelum memulai ulang."
 restarting = "Bot sedang memulai ulang..."
 no_changelog = "Tidak ada catatan rilis untuk v{version}."
 changelog_header = "**Catatan Rilis v{version}**"
@@ -499,3 +557,25 @@ async_task_received = "📥 **Tugas async diterima** dari `{sender}`\nSesi: `{se
 [effort]
 select = "Pilih upaya penalaran untuk {model}:"
 unsupported = "Upaya penalaran tidak dapat diatur untuk penyedia `{provider}`."
+
+[cli]
+header = "**Versi CLI Provider**"
+line_not_installed = "{label}: belum terpasang"
+line_installable = "{label}: belum terpasang (ketuk Instal)"
+line_update = "{label}: {current} -> {latest} tersedia"
+line_current = "{label}: {version} (terbaru)"
+line_unknown_latest = "{label}: {version}"
+tap_hint = "Ketuk CLI untuk memasang atau memperbarui. `Refresh` memeriksa ulang."
+btn_not_installed = "{label} — belum terpasang"
+btn_install = "Instal {label}"
+btn_update = "{label} {current} ⬆ {latest}"
+btn_current = "{label} {version}"
+btn_refresh = "Segarkan"
+unknown_provider = "CLI provider tidak dikenal: {provider}"
+not_installed = "{label} belum terpasang."
+manual = "{label}: instalasi/pembaruan otomatis tidak didukung. {hint}"
+no_update = "{label} sudah memakai {version}."
+installed = "{label} {version} terpasang."
+upgraded = "{label} diperbarui ke {version}."
+unknown_action = "Tindakan tidak dikenal."
+usage = "Penggunaan: `/cli [list|install|upgrade|refresh] [provider]`"

@@ -238,6 +238,81 @@ async def test_start_one_provider_antigravity(orch: Orchestrator) -> None:
     assert "antigravity-default" in labels
 
 
+async def test_callback_provider_opencode_shows_default_and_recent(
+    orch: Orchestrator,
+) -> None:
+    from ductor_bot.config import (
+        reset_opencode_models,
+        set_opencode_default_model,
+        set_opencode_models,
+        set_opencode_recent_models,
+    )
+
+    reset_opencode_models()
+    set_opencode_default_model("opencode-go/model-alpha")
+    set_opencode_recent_models(("opencode-go/model-alpha", "opencode-go/model-beta"))
+    set_opencode_models(
+        ("opencode-go/model-beta", "opencode-go/model-gamma", "opencode/model-delta")
+    )
+    try:
+        resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:opencode")
+        assert "Select OpenCode model" in resp.text
+        assert resp.buttons is not None
+        labels = [btn.text for row in resp.buttons.rows for btn in row]
+        callbacks = [btn.callback_data for row in resp.buttons.rows for btn in row]
+        # Default first and labeled; recent next; discovered last; no duplicates.
+        assert labels[0] == "* @go/model-alpha"
+        assert "@go/model-beta" in labels
+        assert "@go/model-gamma" in labels
+        assert "@zen/model-delta" in labels
+        assert "<< Back" in labels
+        assert all(
+            callback.startswith(f"ms:o:{index}:") for index, callback in enumerate(callbacks[:4])
+        )
+    finally:
+        reset_opencode_models()
+
+
+async def test_opencode_index_callback_supports_long_ids_and_colons(orch: Orchestrator) -> None:
+    from ductor_bot.config import reset_opencode_models, set_opencode_models
+
+    model = "openrouter/cognitivecomputations/dolphin-mistral-24b-venice-edition:free"
+    reset_opencode_models()
+    set_opencode_models((model,))
+    try:
+        step = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:opencode")
+        assert step.buttons is not None
+        button = step.buttons.rows[0][0]
+        callback = button.callback_data
+        assert callback.startswith("ms:o:0:")
+        assert len(callback.encode()) <= 64
+        assert len(button.text) <= 64
+
+        result = await handle_model_callback(orch, SessionKey(chat_id=1), callback)
+        assert model in result.text
+    finally:
+        reset_opencode_models()
+
+
+def test_opencode_selector_models_dedupes_and_orders() -> None:
+    from ductor_bot.config import (
+        reset_opencode_models,
+        set_opencode_default_model,
+        set_opencode_models,
+        set_opencode_recent_models,
+    )
+    from ductor_bot.orchestrator.selectors.model_selector import _opencode_selector_models
+
+    reset_opencode_models()
+    set_opencode_default_model("a/one")
+    set_opencode_recent_models(("a/one", "b/two", "c/three"))
+    set_opencode_models(("b/two", "d/four"))
+    try:
+        assert _opencode_selector_models() == ["a/one", "b/two", "c/three", "d/four"]
+    finally:
+        reset_opencode_models()
+
+
 # -- handle_model_callback: provider selection --
 
 
@@ -281,7 +356,7 @@ async def test_codex_browser_labels_underlying_provider(orch: Orchestrator) -> N
     with _with_codex_cache(orch, models=models):
         step = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:p:codex")
         resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:v:codex:opencode")
-        all_resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:a:codex")
+        all_resp = await handle_model_callback(orch, SessionKey(chat_id=1), "ms:l:codex")
 
     assert step.buttons is not None
     step_labels = [btn.text for row in step.buttons.rows for btn in row]
@@ -1786,3 +1861,58 @@ async def test_codex_topic_effort_is_session_scoped(orch: Orchestrator) -> None:
     assert session is not None
     assert session.reasoning_effort == "high"
     assert orch._config.reasoning_effort == global_before
+
+
+async def test_local_codex_model_without_cloud_login(orch: Orchestrator) -> None:
+    orch.config.codex_local_models = {"local-dev": "lab/llama:8b"}
+    key = SessionKey(chat_id=1)
+    with _patch_auth({"codex": AuthResult("codex", AuthStatus.INSTALLED)}):
+        response = await model_selector_start(orch, key)
+    assert response.buttons is not None
+    callback = response.buttons.rows[0][0].callback_data
+    assert callback == "ms:m:local-dev"
+    await handle_model_callback(orch, key, callback)
+    assert orch.config.model == "local-dev"
+    assert orch.config.provider == "codex"
+    await handle_model_callback(orch, key, "ms:m:local-stale")
+    assert orch.config.model == "local-dev"
+
+
+async def test_omp_menu_lists_only_configured_aliases_and_rejects_stale_clicks(
+    orch: Orchestrator,
+) -> None:
+    key = SessionKey(chat_id=1)
+    orch.config.omp_models = {"omp-lab": "lab/model"}
+    with _patch_auth({"omp": AuthResult("omp", AuthStatus.INSTALLED)}):
+        response = await model_selector_start(orch, key)
+    assert response.buttons is not None
+    callback = response.buttons.rows[0][0].callback_data
+    assert callback == "ms:m:omp-lab"
+    efforts = await handle_model_callback(orch, key, callback)
+    assert efforts.buttons is not None
+    await handle_model_callback(orch, key, "ms:r:medium:omp-lab")
+    assert (orch.config.provider, orch.config.model) == ("omp", "omp-lab")
+    await handle_model_callback(orch, key, "ms:r:medium:omp-forged")
+    assert orch.config.model == "omp-lab"
+
+
+async def test_agy_long_display_name_and_effort(orch: Orchestrator) -> None:
+    from ductor_bot.orchestrator.selectors.model_selector import effort_selector_start
+
+    key = SessionKey(chat_id=1)
+    name = "Model: " + "Long Name " * 8
+    with patch(
+        "ductor_bot.orchestrator.selectors.model_selector.get_antigravity_models",
+        return_value={name},
+    ):
+        resp = await handle_model_callback(orch, key, "ms:p:antigravity")
+        assert resp.buttons
+        callback = resp.buttons.rows[1][0].callback_data
+        assert len(callback.encode()) <= 64
+    stale = await handle_model_callback(orch, key, callback)
+    assert stale.buttons is None
+    assert orch.config.model != name
+    await handle_model_callback(orch, key, "ms:m:antigravity-default")
+    choices = await effort_selector_start(orch, key)
+    assert choices.buttons
+    assert "ms:e:high" in {btn.callback_data for row in choices.buttons.rows for btn in row}

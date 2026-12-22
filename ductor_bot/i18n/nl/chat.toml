@@ -3,7 +3,35 @@
 
 # -- Sessiebeheer -----------------------------------------------------------------
 
+[persona]
+label = "Claude-rol"
+choose = "Kies een Claude-rol voor dit gesprek."
+none = "Geen rol"
+selected = "Claude-rol voor dit gesprek: {name}."
+failed = "Opslaan mislukt. Open /persona opnieuw."
+
+[setup]
+busy = "De agent is bezig. Probeer het later opnieuw."
+expired = "Selectie verlopen. Open het menu opnieuw."
+
+[project]
+label = "Onderwerpproject"
+choose = "Kies een project voor dit onderwerp. Bij een mapwissel beginnen alle providers met een nieuwe sessie."
+workspace = "Gedeelde werkruimte"
+failed = "Project niet beschikbaar. Kies opnieuw met /repo."
+selected = "{name} is geselecteerd voor dit onderwerp."
+
+[managed_topic]
+unavailable = "Dit onderwerp is tijdelijk niet beschikbaar. Probeer het later opnieuw."
+
+[account]
+current = "Huidig Claude-account: {alias}. Kies een account voor toekomstige verzoeken van de hoofdbot."
+selected = "Nieuwe Claude-verzoeken gebruiken {alias}."
+expired = "Selectie verlopen. Open /account opnieuw."
+failed = "Wisselen mislukt. Controleer het profiel en de aanmelding op de server."
+
 [session]
+model_unavailable = "Codex kan {model} niet gebruiken met dit account. Kies een ander model met /model. Je sessie blijft bewaard."
 error_header = "**Sessiefout**"
 error_body = """\
 [{model}] Er ging iets mis.
@@ -95,6 +123,7 @@ interrupted_body = "Een taak werd onderbroken tijdens de herstart.\n`{preview}`\
 # -- Geheugen ----------------------------------------------------------------------
 
 [memory]
+size_warning = "MAINMEMORY.md is {size} bytes groot. Overweeg oudere notities in te korten."
 header = "**Hoofdgeheugen**"
 empty = "Leeg. De agent bouwt zijn geheugen op terwijl jullie samenwerken."
 empty_tip = "*Tip: Vraag je agent om iets te \"onthouden\" om te beginnen.*"
@@ -232,19 +261,26 @@ resume_msg_other = "berichten"
 
 no_auth = "Geen geauthenticeerde providers gevonden.\nVoer `claude auth`, `codex auth` uit, of authenticeer in `gemini` om te beginnen."
 pick_provider = "Kies een provider:"
-pick_underlying = "Kies een {provider}-provider:"
-underlying_line = "Provider: `{underlying}`"
 select_claude = "Selecteer Claude-model:"
 select_gemini = "Selecteer Gemini-model:"
 select_codex = "Selecteer Codex-model:"
 select_antigravity = "Selecteer Antigravity-model:"
 select_grok = "Selecteer Grok Build-model:"
-select_pi = "Selecteer Pi-model:"
+select_opencode = "Selecteer OpenCode-model:"
+select_omp = "Selecteer Oh My Pi-model:"
 no_codex = "Geen Codex-modellen beschikbaar."
 no_gemini = "Geen Gemini-modellen gevonden uit lokale Gemini CLI-bestanden."
+no_opencode = "Nog geen OpenCode-modellen ontdekt."
 thinking_level = "Denkniveau voor {model}:"
 unknown_action = "Onbekende actie."
 btn_back = "<< Terug"
+switched_while_busy = "**Model gewisseld.** Huidig proces draait nog — nieuw model geldt vanaf het volgende bericht."
+
+# -- Cronselector ------------------------------------------------------------------
+
+pick_underlying = "Kies een {provider}-provider:"
+underlying_line = "Provider: `{underlying}`"
+select_pi = "Selecteer Pi-model:"
 btn_all_models = "Alle modellen"
 page_indicator = "Pagina {page}/{total}"
 filter_indicator = "Filter: `{query}` — {count} gevonden"
@@ -256,32 +292,6 @@ btn_search = "Zoeken"
 btn_clear = "Filter wissen"
 btn_cancel = "Annuleren"
 search_prompt = "Typ een trefwoord om {provider}-modellen te filteren.\nOf gebruik `/model {provider} <trefwoord>`."
-switched_while_busy = "**Model gewisseld.** Huidig proces draait nog — nieuw model geldt vanaf het volgende bericht."
-
-# -- Cronselector ------------------------------------------------------------------
-
-[cli]
-header = "**Provider-CLI-versies**"
-line_not_installed = "{label}: niet geïnstalleerd"
-line_installable = "{label}: niet geïnstalleerd (tik op Installeren)"
-line_update = "{label}: {current} -> {latest} beschikbaar"
-line_current = "{label}: {version} (nieuwste)"
-line_unknown_latest = "{label}: {version}"
-tap_hint = "Tik op een CLI om te installeren of bij te werken. `Refresh` controleert opnieuw."
-btn_not_installed = "{label} — niet geïnstalleerd"
-btn_install = "{label} installeren"
-btn_update = "{label} {current} ⬆ {latest}"
-btn_current = "{label} {version}"
-btn_refresh = "Vernieuwen"
-unknown_provider = "Onbekende provider-CLI: {provider}"
-not_installed = "{label} is niet geïnstalleerd."
-manual = "{label}: automatisch installeren/bijwerken wordt niet ondersteund. {hint}"
-no_update = "{label} draait al op {version}."
-installed = "{label} {version} geïnstalleerd."
-upgraded = "{label} bijgewerkt naar {version}."
-unknown_action = "Onbekende actie."
-
-usage = "Gebruik: `/cli [list|install|upgrade|refresh] [provider]`"
 [cron]
 header = "**Geplande taken**"
 empty = "Geen cronjobs geconfigureerd."
@@ -303,21 +313,47 @@ all_disabled = "Alle cronjobs uitgeschakeld."
 already_enabled = "Alle cronjobs waren al ingeschakeld."
 already_disabled = "Alle cronjobs waren al uitgeschakeld."
 toggled = "'{title}' {state}."
+state_enabled = "ingeschakeld"
+state_disabled = "uitgeschakeld"
+last_run = " | laatst: {status}"
+delivery_failed = " (aflevering mislukt)"
 list_changed = "Cronlijst is gewijzigd. Probeer het opnieuw."
 unknown_action = "Onbekende actie. Cronlijst is vernieuwd."
 
 # -- Welkom (Telegram) -------------------------------------------------------------
 
-[welcome]
-header = "**Welkom bij ductor.dev{name}!**"
-tagline = """\
-Deploy vanuit je broekzak. Automatiseer vanaf de bank.
-Claude Code, Codex & Gemini — rechtstreeks via Telegram."""
-hint_model = "/model — modellen wisselen"
-hint_info = "/info — docs & links"
-hint_help = "/help — alle commando's"
+[skills]
+help = "Lokale skills bekijken"
+available = "{count} lokale skills"
+local = "Kies een groep. Ingebouwde CLI-skills staan hier niet bij."
+copy = "Tik op een opdracht om deze te kopiëren. Plak de opdracht, voeg je verzoek toe en verstuur."
+manual = "Alleen handmatig"
+empty = "Geen lokale skills gevonden."
+unknown = "Skill niet gevonden."
 
-no_auth = "Nog geen CLI geauthenticeerd. Voer `claude auth`, `codex auth` uit, of authenticeer in `gemini` om te beginnen."
+[menu]
+skills = "Skills"
+account = "Claude-account"
+info = "Info"
+home = "Menu"
+open = "Menu openen"
+model = "Model"
+effort = "Denkniveau"
+showfiles = "Bestanden"
+status = "Status"
+sessions = "Sessies"
+tasks = "Taken"
+cron = "Planning"
+help = "Hulp"
+close = "Sluiten"
+start = "Welkomstscherm"
+where = "Groepen tonen"
+leave = "Groep verlaten"
+
+[welcome]
+header = "**Welkom bij ductor{name}!**"
+tagline = "Geef je agent hier een opdracht. Kies via /menu een model, open bestanden of bekijk de voortgang."
+no_auth = "Meld je op de host aan bij een ondersteunde CLI en stuur opnieuw /start."
 auth_line = "{providers} geauthenticeerd.\nModel: **{model}**"
 
 btn_know = "Laten we elkaar leren kennen!"
@@ -325,7 +361,7 @@ btn_system = "Bekijk het systeem!"
 btn_who = "Wie ben jij? Wie ben ik?"
 
 prompt_know = """\
-Hey, ik heb net ductor.dev opgezet en ik wil dat je me leert kennen. \
+Hey, ik heb net ductor opgezet en ik wil dat je me leert kennen. \
 Vraag me alles wat je moet weten zodat we goed kunnen samenwerken — \
 mijn naam, wat ik doe, waar ik aan werk, hoe ik graag communiceer. \
 Sla op wat je leert in je geheugen."""
@@ -340,9 +376,9 @@ Vraag me dan wie ik ben en waarmee ik hulp nodig heb."""
 # -- Info --------------------------------------------------------------------------
 
 [info]
-header = "**ductor.dev**"
+header = "**ductor**"
 version = "Versie: `{version}`"
-telegram_description = "AI-coding-agents (Claude, Codex, Gemini) op Telegram.\nBenoemde sessies, persistent geheugen, cronjobs, webhooks, live streaming."
+telegram_description = "Claude Code, Codex, Gemini, Antigravity en Grok Build in Telegram. Beheer chats, bestanden en geplande taken via /menu."
 matrix_description = "AI-coding-agents (Claude, Codex, Gemini) op Matrix.\nBenoemde sessies, persistent geheugen, cronjobs, webhooks, live streaming."
 slack_description = "AI-coding-agents (Claude, Codex, Gemini) op Slack.\nBenoemde sessies, persistent geheugen, cronjobs, webhooks, live streaming."
 
@@ -412,6 +448,7 @@ topic_reset = "Nieuwe sessie voor **{name}** ({provider})."
 # -- Transportspecifiek ------------------------------------------------------------
 
 [telegram]
+download_failed = "Het downloaden van dat bestand is mislukt."
 group_rejected = "Deze bot is niet geautoriseerd voor deze groep."
 channel_not_whitelisted = "Dit kanaal staat niet op de whitelist, ik vertrek."
 where_header = "**Waar**"
@@ -448,27 +485,47 @@ claude_single = "`/session <prompt>` — draait op Claude"
 claude_model = "`/session @opus <prompt>` — specifiek model"
 codex_single = "`/session <prompt>` — draait op Codex"
 grok_single = "`/session <prompt>` — draait op Grok Build"
+opencode_single = "`/session <prompt>` — draait op OpenCode"
+omp_single = "`/session <prompt>` — draait op Oh My Pi"
 gemini_single = "`/session <prompt>` — draait op Gemini"
 gemini_model = "`/session @flash <prompt>` — specifiek model"
 grok_model = "`/session @grok-4.5 <prompt>` — specifiek model"
 claude_multi = "`/session @opus <prompt>` — Claude (opus)"
 codex_multi = "`/session @codex <prompt>` — Codex"
 grok_multi = "`/session @grok <prompt>` — Grok Build"
-pi_single = "`/session <prompt>` — draait op Pi"
-pi_model = "`/session @pi <model> <prompt>` — specifiek model"
-pi_multi = "`/session @pi <prompt>` — Pi"
+opencode_multi = "`/session @opencode <prompt>` — OpenCode"
+omp_multi = "`/session @omp <prompt>` — Oh My Pi"
 gemini_multi = "`/session @flash <prompt>` — Gemini (flash)"
 explicit = "`/session @provider model <prompt>` — expliciet"
 
 # -- Bestandsbrowser ---------------------------------------------------------------
 
+pi_single = "`/session <prompt>` — draait op Pi"
+pi_model = "`/session @pi <model> <prompt>` — specifiek model"
+pi_multi = "`/session @pi <prompt>` — Pi"
 [file_browser]
 header = "**Bestandsbrowser**"
 directory_not_found = "Map niet gevonden."
 empty = "(leeg)"
 btn_back = "<< Terug"
-btn_request_files = "Stuur me een bestand uit deze map"
-file_request_prompt = "Lijst alle bestanden in {dir}/ en stuur me het bestand waar ik om vraag. Gebruik file tags voor de levering."
+home = "Startmap"
+projects = "Projecten"
+files = "Bestanden"
+upload = "Hier uploaden"
+download = "Downloaden"
+manage = "Beheren"
+mkdir = "Nieuwe map"
+rename = "Hernoemen"
+move = "Verplaatsen"
+copy = "Kopiëren"
+paste = "Hier plakken"
+trash = "Naar prullenbak"
+confirm = "Bevestigen"
+cancel = "Annuleren"
+complete = "Klaar."
+unavailable = "Niet beschikbaar of gewijzigd. Open /files opnieuw en controleer de projectrechten."
+reply_name = "Beantwoord dit bericht met de nieuwe naam."
+reply_upload = "Beantwoord dit bericht met één document (max. 10 MiB)."
 
 # Matrix-variant
 matrix_header = "**Workspace-bestanden**"
@@ -488,6 +545,7 @@ skipped = "Upgrade overgeslagen."
 already_in_progress = "Upgrade is al bezig. Even geduld."
 in_progress = "Bijwerken naar {version}..."
 verification_failed = "Upgrade kon geen nieuwe versie verifiëren (nog steeds {version}) na automatische retry.{details}"
+import_failed = "De nieuwe versie is niet door de opstartcontrole gekomen. De bot blijft actief. Controleer de installatie voordat je opnieuw start."
 restarting = "Bot herstart..."
 no_changelog = "Geen changelog gevonden voor v{version}."
 changelog_header = "**Changelog v{version}**"
@@ -500,3 +558,25 @@ async_task_received = "📥 **Async taak ontvangen** van `{sender}`\nSessie: `{s
 [effort]
 select = "Kies de redeneerinzet voor {model}:"
 unsupported = "Redeneerinzet is niet instelbaar voor provider `{provider}`."
+
+[cli]
+header = "**Provider-CLI-versies**"
+line_not_installed = "{label}: niet geïnstalleerd"
+line_installable = "{label}: niet geïnstalleerd (tik op Installeren)"
+line_update = "{label}: {current} -> {latest} beschikbaar"
+line_current = "{label}: {version} (nieuwste)"
+line_unknown_latest = "{label}: {version}"
+tap_hint = "Tik op een CLI om te installeren of bij te werken. `Refresh` controleert opnieuw."
+btn_not_installed = "{label} — niet geïnstalleerd"
+btn_install = "{label} installeren"
+btn_update = "{label} {current} ⬆ {latest}"
+btn_current = "{label} {version}"
+btn_refresh = "Vernieuwen"
+unknown_provider = "Onbekende provider-CLI: {provider}"
+not_installed = "{label} is niet geïnstalleerd."
+manual = "{label}: automatisch installeren/bijwerken wordt niet ondersteund. {hint}"
+no_update = "{label} draait al op {version}."
+installed = "{label} {version} geïnstalleerd."
+upgraded = "{label} bijgewerkt naar {version}."
+unknown_action = "Onbekende actie."
+usage = "Gebruik: `/cli [list|install|upgrade|refresh] [provider]`"

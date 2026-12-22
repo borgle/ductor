@@ -22,8 +22,13 @@ from ductor_bot.log_context import set_log_context
 from ductor_bot.orchestrator.hooks import HookContext
 from ductor_bot.orchestrator.registry import OrchestratorResult
 from ductor_bot.session import SessionData, SessionKey
-from ductor_bot.text.response_format import session_error_text, timeout_error_text
-from ductor_bot.workspace.loader import build_appended_files_block, read_mainmemory
+from ductor_bot.text.response_format import (
+    is_model_unavailable,
+    session_error_text,
+    timeout_error_text,
+)
+from ductor_bot.workspace.anchor import anchor_workspace_paths
+from ductor_bot.workspace.loader import build_appended_files_block
 
 if TYPE_CHECKING:
     from ductor_bot.orchestrator.core import Orchestrator
@@ -125,7 +130,7 @@ async def _prepare_normal(
 
     append_prompt = None
     if is_new:
-        mainmemory = await asyncio.to_thread(read_mainmemory, orch.paths)
+        mainmemory = await orch.memory_guard.read(orch.config)
         if mainmemory.strip():
             append_prompt = mainmemory
 
@@ -146,11 +151,14 @@ async def _prepare_normal(
         provider=req_provider,
         model=req_model,
     )
-    prompt = orch._hook_registry.apply(text, hook_ctx)
+    workspace = orch.paths.workspace if orch.config.has_host_projects else None
+    prompt = orch._hook_registry.apply(text, hook_ctx, workspace=workspace)
+    prompt = orch._observers.automation_context.apply(key, prompt)
 
     timeout_secs = resolve_timeout(orch._config, "normal")
     request = AgentRequest(
         prompt=prompt,
+        persona=session.persona,
         append_system_prompt=append_prompt,
         model_override=req_model,
         provider_override=req_provider,
@@ -213,9 +221,13 @@ async def _reset_on_error(
     """Kill processes, preserve session, return user-facing error."""
     await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
     logger.warning("Session error preserved model=%s provider=%s", model_name, provider_name)
-    return OrchestratorResult(
-        text=session_error_text(model_name, cli_detail),
-    )
+    if provider_name == "codex" and is_model_unavailable(cli_detail):
+        observer = orch._observers.codex_cache_obs
+        if observer:
+            await observer.refresh()
+            orch._observers.codex_cache = observer.get_cache()
+        return OrchestratorResult(text=t("session.model_unavailable", model=model_name))
+    return OrchestratorResult(text=session_error_text(model_name, cli_detail))
 
 
 async def _handle_timeout(
@@ -330,8 +342,8 @@ async def _maybe_recover_session(  # noqa: PLR0913
     text: str,
     request: AgentRequest,
     session: SessionData,
-    response: AgentResponse,
     *,
+    response: AgentResponse,
     model_override: str | None,
     streaming: bool = False,
     cbs: StreamingCallbacks | None = None,
@@ -393,8 +405,7 @@ async def _recover_session(
     When callbacks are set in *ctx.cbs*, the retry uses streaming execution.
     """
     logger.warning("recovery.%s chat=%s action=retry", ctx.reason, key.chat_id)
-    model_name = ctx.model_override or orch._config.model
-    provider_name = orch.models.provider_for(model_name)
+    model_name, provider_name = orch.resolve_runtime_target(ctx.model_override)
     await orch._process_registry.kill_by_chat_topic(key.chat_id, key.topic_id)
     orch._process_registry.clear_topic_abort(key.chat_id, key.topic_id)
     await orch._sessions.reset_provider_session(key, provider=provider_name, model=model_name)
@@ -421,9 +432,8 @@ async def _recover_session(
 
 def _request_target(orch: Orchestrator, request: AgentRequest) -> tuple[str, str]:
     """Return the effective model/provider target of a prepared request."""
-    model_name = request.model_override or orch._config.model
-    provider_name = request.provider_override or orch.models.provider_for(model_name)
-    return model_name, provider_name
+    model_name, provider = orch.resolve_runtime_target(request.model_override)
+    return model_name, request.provider_override or provider
 
 
 def _begin_inflight(
@@ -551,7 +561,7 @@ async def normal(
     try:
         response = await orch._cli_service.execute(request)
         outcome = await _maybe_recover_session(
-            orch, key, text, request, session, response, model_override=model_override
+            orch, key, text, request, session, response=response, model_override=model_override
         )
         if outcome.failed_result is not None:
             return outcome.failed_result
@@ -607,7 +617,7 @@ async def normal_streaming(
             text,
             request,
             session,
-            response,
+            response=response,
             model_override=model_override,
             streaming=True,
             cbs=cb,
@@ -914,8 +924,6 @@ async def heartbeat_flow(
         )
         return None
 
-    await orch._sessions.sync_session_target(session, model=req_model)
-
     idle_seconds = (datetime.now(UTC) - datetime.fromisoformat(session.last_active)).total_seconds()
     cooldown_seconds = hb_cfg.cooldown_minutes * 60
     if idle_seconds < cooldown_seconds:
@@ -927,8 +935,11 @@ async def heartbeat_flow(
         return None
 
     request = AgentRequest(
-        prompt=effective_prompt,
-        model_override=req_model,
+        prompt=anchor_workspace_paths(
+            effective_prompt, orch.paths.workspace if orch.config.has_host_projects else None
+        ),
+        persona=session.persona,
+        model_override=session.model or req_model,
         provider_override=req_provider,
         effort_override=session.reasoning_effort or None,
         chat_id=key.chat_id,

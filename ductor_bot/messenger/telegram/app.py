@@ -14,12 +14,10 @@ from aiogram.client.default import DefaultBotProperties
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command, CommandStart
-from aiogram.types import BotCommand, ChatMemberUpdated, FSInputFile, ReplyParameters
+from aiogram.types import ChatMemberUpdated, FSInputFile, ReplyParameters
 
 from ductor_bot.bus.bus import MessageBus
 from ductor_bot.bus.lock_pool import LockPool
-from ductor_bot.commands import BOT_COMMANDS as _COMMAND_DEFS
-from ductor_bot.commands import MULTIAGENT_SUB_COMMANDS as _MA_SUB_DEFS
 from ductor_bot.config import AgentConfig
 from ductor_bot.files.allowed_roots import resolve_allowed_roots
 from ductor_bot.i18n import t
@@ -28,12 +26,14 @@ from ductor_bot.infra.updater import UpdateObserver
 from ductor_bot.infra.version import VersionInfo, get_current_version
 from ductor_bot.log_context import set_log_context
 from ductor_bot.messenger.notifications import NotificationService
+from ductor_bot.messenger.telegram.accounts import AccountMiddleware
 from ductor_bot.messenger.telegram.callbacks import (
     edit_selector_response,
     mark_button_choice,
     parse_ns_callback,
 )
 from ductor_bot.messenger.telegram.chat_tracker import ChatRecord, ChatTracker
+from ductor_bot.messenger.telegram.conversation_setup import ConversationSetupMiddleware
 from ductor_bot.messenger.telegram.file_browser import (
     file_browser_start,
     handle_file_browser_callback,
@@ -50,14 +50,30 @@ from ductor_bot.messenger.telegram.handlers import (
     prepend_reply_to_media,
     strip_mention,
 )
+from ductor_bot.messenger.telegram.managed_browser import PREFIX as MANAGED_PREFIX
+from ductor_bot.messenger.telegram.managed_browser import ManagedBrowser
+from ductor_bot.messenger.telegram.managed_topics import ManagedTopicMiddleware
 from ductor_bot.messenger.telegram.media import (
     has_media,
     is_command_for_others,
     is_message_addressed,
+    is_reply_to_bot,
     resolve_media_text,
     should_drop_in_group,
 )
+from ductor_bot.messenger.telegram.menu import (
+    CAPTION_LIMIT,
+    GITHUB_URL,
+    handle_menu_callback,
+    help_keyboard,
+    help_text,
+    menu_access,
+    menu_keyboard,
+    menu_text,
+    picker_commands,
+)
 from ductor_bot.messenger.telegram.message_dispatch import (
+    Delivery,
     NonStreamingDispatch,
     StreamingDispatch,
     run_non_streaming_message,
@@ -68,12 +84,15 @@ from ductor_bot.messenger.telegram.middleware import (
     AuthMiddleware,
     SequentialMiddleware,
 )
+from ductor_bot.messenger.telegram.permissions import can_maintain, is_maintenance_command
+from ductor_bot.messenger.telegram.polling import TelegramSession
 from ductor_bot.messenger.telegram.poll_message import poll_to_text
 from ductor_bot.messenger.telegram.rich_message import rich_message_to_text
 from ductor_bot.messenger.telegram.sender import SendRichOpts, send_rich
 from ductor_bot.messenger.telegram.sender import (
     send_files_from_text as _send_files_from_text,
 )
+from ductor_bot.messenger.telegram.skill_browser import show_skills
 from ductor_bot.messenger.telegram.topic import (
     TopicNameCache,
     get_session_key,
@@ -81,7 +100,6 @@ from ductor_bot.messenger.telegram.topic import (
 )
 from ductor_bot.messenger.telegram.typing import TypingContext as _TypingContext
 from ductor_bot.messenger.telegram.welcome import (
-    build_welcome_keyboard,
     build_welcome_text,
     get_welcome_button_label,
     is_welcome_callback,
@@ -94,59 +112,17 @@ from ductor_bot.text.response_format import SEP, fmt
 from ductor_bot.workspace.paths import DuctorPaths
 
 if TYPE_CHECKING:
-    from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+    from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, User
 
     from ductor_bot.orchestrator.core import Orchestrator
 
 logger = logging.getLogger(__name__)
 
-_WELCOME_IMAGE = Path(__file__).resolve().parent / "ductor_images" / "welcome.png"
-_CAPTION_LIMIT = 1024
+_WELCOME_IMAGE = Path(__file__).resolve().parent / "ductor_images" / "logo_text.png"
 
 # Backward-compatible patch points used by tests.
 TypingContext = _TypingContext
 send_files_from_text = _send_files_from_text
-
-_BOT_COMMANDS: list[BotCommand] = [
-    BotCommand(command=cmd, description=desc) for cmd, desc in _COMMAND_DEFS
-]
-
-_CMD_DESC: dict[str, str] = {**dict(_COMMAND_DEFS), **dict(_MA_SUB_DEFS)}
-
-
-def _rebuild_commands() -> None:
-    """Rebuild module-level command lists from current translations."""
-    global _BOT_COMMANDS  # noqa: PLW0603
-    from ductor_bot.commands import get_bot_commands, get_multiagent_sub_commands
-
-    cmd_defs = get_bot_commands()
-    ma_defs = get_multiagent_sub_commands()
-    _BOT_COMMANDS = [BotCommand(command=cmd, description=desc) for cmd, desc in cmd_defs]
-    _CMD_DESC.clear()
-    _CMD_DESC.update({**dict(cmd_defs), **dict(ma_defs)})
-
-
-def _help_line(command: str) -> str:
-    """Return one command line for the help panel."""
-    description = _CMD_DESC.get(command, "")
-    return f"/{command} -- {description}" if description else f"/{command}"
-
-
-def _build_help_text() -> str:
-    return fmt(
-        t("help.header"),
-        SEP,
-        f"{t('help.cat_daily')}\n{_help_line('new')}\n{_help_line('reset')}\n{_help_line('stop')}\n"
-        f"{_help_line('interrupt')}\n{_help_line('stop_all')}\n"
-        f"{_help_line('model')}\n{_help_line('effort')}\n{_help_line('status')}\n{_help_line('memory')}",
-        f"{t('help.cat_automation')}\n{_help_line('session')}\n{_help_line('tasks')}\n{_help_line('cron')}",
-        f"{t('help.cat_multiagent')}\n{_help_line('agent_commands')}",
-        f"{t('help.cat_browse')}\n{_help_line('where')}\n{_help_line('leave')}\n"
-        f"{_help_line('showfiles')}\n{_help_line('info')}\n{_help_line('help')}",
-        f"{t('help.cat_maintenance')}\n{_help_line('diagnose')}\n{_help_line('cli')}\n{_help_line('upgrade')}\n{_help_line('restart')}",
-        SEP,
-        t("help.footer"),
-    )
 
 
 async def _cancel_task(task: asyncio.Task[None] | None) -> None:
@@ -191,11 +167,13 @@ class TelegramBot:
     ) -> None:
         self._config = config
         self._agent_name = agent_name
+        self._managed_browser = ManagedBrowser(self)
         self._orchestrator: Orchestrator | None = None
         self._abort_all_callback: Callable[[], Awaitable[int]] | None = None
 
         self._bot = Bot(
             token=config.telegram_token,
+            session=TelegramSession(config),
             default=DefaultBotProperties(parse_mode=ParseMode.HTML),
         )
         self._notification_service: NotificationService = TelegramNotificationService(
@@ -211,13 +189,11 @@ class TelegramBot:
         self._update_observer: UpdateObserver | None = None
         self._upgrade_lock = asyncio.Lock()
         self._group_audit_task: asyncio.Task[None] | None = None
+        self._progress_task: asyncio.Task[None] | None = None
 
-        allowed = set(config.allowed_user_ids)
-        allowed_groups = set(config.allowed_group_ids)
-        allowed_channels = set(config.allowed_channel_ids)
-        self._allowed_users = allowed
-        self._allowed_groups = allowed_groups
-        self._allowed_channels = allowed_channels
+        self._allowed_users = set(config.allowed_user_ids)
+        self._allowed_groups = set(config.allowed_group_ids)
+        self._allowed_channels = set(config.allowed_channel_ids)
         self._chat_tracker: ChatTracker | None = None  # set in _on_startup
         self._topic_names = TopicNameCache()
         self._lock_pool = lock_pool or LockPool()
@@ -230,24 +206,46 @@ class TelegramBot:
             lock_pool=self._lock_pool,
             topic_names=self._topic_names,
             group_mention_only=config.group_mention_only,
+            quiet_groups=config.group_quiet != "off",
         )
         self._sequential.set_bot(self._bot)
         self._sequential.set_interrupt_handler(self._on_interrupt)
         self._sequential.set_abort_handler(self._on_abort)
         self._sequential.set_abort_all_handler(self._on_abort_all)
         self._sequential.set_quick_command_handler(self._on_quick_command)
-        on_rejected = self._on_group_rejected
-        auth = AuthMiddleware(allowed, allowed_group_ids=allowed_groups, on_rejected=on_rejected)
-        self._router.message.outer_middleware(auth)
-        self._router.message.outer_middleware(self._sequential)
-        self._router.callback_query.outer_middleware(
-            AuthMiddleware(allowed, allowed_group_ids=allowed_groups, on_rejected=on_rejected)
-        )
-
+        self._register_middleware()
         self._register_handlers()
         self._register_member_handlers()
         self._dp.include_router(self._router)
         self._dp.startup.register(self._on_startup)
+
+    def _register_middleware(self) -> None:
+        config = self._config
+        auth = AuthMiddleware(
+            self._allowed_users,
+            allowed_group_ids=self._allowed_groups,
+            on_rejected=self._on_group_rejected,
+            operator_ids=frozenset(config.telegram_operator_ids),
+        )
+
+        async def switch_account(alias: str) -> bool:
+            return await self._orch.switch_claude_account(alias)
+
+        self._accounts = AccountMiddleware(config, self._agent_name, switch_account)
+        topics = (
+            ManagedTopicMiddleware(config, self._bot, self._is_addressed)
+            if config.managed_topics
+            else None
+        )
+        setup = ConversationSetupMiddleware(self)
+        for observer in (self._router.message, self._router.callback_query):
+            if topics:
+                observer.outer_middleware(topics)
+            observer.outer_middleware(auth)
+            observer.outer_middleware(self._accounts)
+            if observer is self._router.message:
+                observer.outer_middleware(self._sequential)
+            observer.outer_middleware(setup)
 
     @property
     def _orch(self) -> Orchestrator:
@@ -361,8 +359,10 @@ class TelegramBot:
           * ``upgrade_targets`` empty (default) -> ``broadcast``.
           * ``upgrade_targets`` non-empty but every entry disabled -> explicit
             silence (no fallback).
-        ``opts`` (reply_markup, etc.) is preserved on each per-target send.
+        Only eligible private recipients receive action buttons.
         """
+        if self._agent_name != "main":
+            return
         configured = self._config.notifications.upgrade_targets
         if not configured:
             await self.broadcast(text, opts)
@@ -372,7 +372,11 @@ class TelegramBot:
             try:
                 assert target.chat_id is not None
                 target_opts = SendRichOpts(
-                    reply_markup=opts.reply_markup if opts else None,
+                    reply_markup=(
+                        opts.reply_markup
+                        if opts and target.chat_id in self._config.allowed_user_ids
+                        else None
+                    ),
                     allowed_roots=opts.allowed_roots if opts else None,
                     thread_id=target.topic_id,
                     reply_to_message_id=opts.reply_to_message_id if opts else None,
@@ -396,6 +400,8 @@ class TelegramBot:
     def _register_handlers(self) -> None:
         r = self._router
         r.message(CommandStart(ignore_case=True))(self._on_start)
+        r.message(Command("menu", ignore_case=True))(self._on_menu)
+        r.message(Command("skills", ignore_case=True))(self._on_skills)
         r.message(Command("help", ignore_case=True))(self._on_help)
         r.message(Command("info", ignore_case=True))(self._on_info)
         r.message(Command("stop_all", ignore_case=True))(self._on_stop_all)
@@ -405,7 +411,7 @@ class TelegramBot:
         r.message(Command("session", ignore_case=True))(self._on_session)
         r.message(Command("sessions", ignore_case=True))(self._on_sessions)
         r.message(Command("tasks", ignore_case=True))(self._on_tasks)
-        r.message(Command("showfiles", ignore_case=True))(self._on_showfiles)
+        r.message(Command("files", "showfiles", ignore_case=True))(self._on_showfiles)
         r.message(Command("agent_commands", ignore_case=True))(self._on_agent_commands)
         base_cmds = ["status", "memory", "model", "effort", "cron", "diagnose", "upgrade", "reset"]
         if self._agent_name == "main":
@@ -440,6 +446,10 @@ class TelegramBot:
 
     def _on_auth_hot_reload(self, config: AgentConfig, hot: dict[str, object]) -> None:
         """Update auth sets and language in-place when config is hot-reloaded."""
+        if "group_mention_only" in hot or "group_quiet" in hot:
+            self._sequential.set_group_filters(
+                mention_only=config.group_mention_only, quiet=config.group_quiet != "off"
+            )
         if "allowed_user_ids" in hot:
             self._allowed_users.clear()
             self._allowed_users.update(config.allowed_user_ids)
@@ -454,7 +464,6 @@ class TelegramBot:
             self._allowed_channels.update(config.allowed_channel_ids)
             logger.info("Auth hot-reloaded: allowed_channel_ids (%d)", len(self._allowed_channels))
         if "language" in hot:
-            _rebuild_commands()
             self._lang_sync_task = asyncio.create_task(self._sync_commands())
             logger.info("Language hot-reloaded: commands re-synced")
 
@@ -674,9 +683,9 @@ class TelegramBot:
         thread_id = get_thread_id(message)
         user_name = message.from_user.first_name if message.from_user else ""
 
-        auth_results = await asyncio.to_thread(check_all_auth)
+        auth_results = await asyncio.to_thread(check_all_auth, self._config.claude_account_dir)
         text = build_welcome_text(user_name, auth_results, self._config)
-        keyboard = build_welcome_keyboard()
+        keyboard = menu_keyboard(menu_access(self, message, message.from_user))
 
         sent_with_image = await self._send_welcome_image(
             chat_id, text, keyboard, message, thread_id=thread_id
@@ -702,12 +711,12 @@ class TelegramBot:
         *,
         thread_id: int | None = None,
     ) -> bool:
-        """Try to send welcome.png with caption. Returns True if caption was attached."""
+        """Try to send logo_text.png with caption. Returns True if caption was attached."""
         if not _WELCOME_IMAGE.is_file():
             return False
 
         html_caption: str | None = None
-        if len(text) <= _CAPTION_LIMIT:
+        if len(text) <= CAPTION_LIMIT:
             html_caption = markdown_to_telegram_html(text)
 
         try:
@@ -747,6 +756,23 @@ class TelegramBot:
         await self._show_welcome(message)
         await self._send_join_notification(message.chat.id)
 
+    async def _on_menu(self, message: Message) -> None:
+        """Show the active topic's shortcuts without taking the chat lock."""
+        if self._is_for_others(message) or (
+            self._config.group_mention_only and not self._is_addressed(message)
+        ):
+            return
+        await message.answer(
+            markdown_to_telegram_html(await menu_text(self, message)),
+            reply_markup=menu_keyboard(menu_access(self, message, message.from_user)),
+        )
+
+    async def _on_skills(self, message: Message) -> None:
+        parts = (message.text or "").split(maxsplit=1)
+        await show_skills(
+            self, message, message.from_user, name=parts[1].strip() if len(parts) > 1 else ""
+        )
+
     async def _on_help(self, message: Message) -> None:
         """Handle /help: show command reference."""
         if self._is_for_others(message):
@@ -756,8 +782,12 @@ class TelegramBot:
         await send_rich(
             self._bot,
             message.chat.id,
-            _build_help_text(),
-            SendRichOpts(reply_to_message_id=message.message_id, thread_id=get_thread_id(message)),
+            help_text(menu_access(self, message, message.from_user), config=self._config),
+            SendRichOpts(
+                reply_to_message_id=message.message_id,
+                thread_id=get_thread_id(message),
+                reply_markup=help_keyboard(),
+            ),
         )
 
     async def _on_agent_commands(self, message: Message) -> None:
@@ -807,12 +837,10 @@ class TelegramBot:
         keyboard = InlineKeyboardMarkup(
             inline_keyboard=[
                 [
-                    InlineKeyboardButton(
-                        text="GitHub", url="https://github.com/PleasePrompto/ductor"
-                    ),
+                    InlineKeyboardButton(text="GitHub", url=GITHUB_URL),
                     InlineKeyboardButton(
                         text="Changelog",
-                        url="https://github.com/PleasePrompto/ductor/releases",
+                        url=f"{GITHUB_URL}/releases",
                     ),
                 ],
                 [InlineKeyboardButton(text="PyPI", url="https://pypi.org/project/ductor/")],
@@ -829,18 +857,17 @@ class TelegramBot:
             ),
         )
 
-    async def _on_showfiles(self, message: Message) -> None:
-        """Handle /showfiles: interactive file browser for ~/.ductor."""
+    async def _on_showfiles(self, message: Message, *, actor: User | None = None) -> None:
+        """Open the operator browser only on a verified private main bot conversation."""
+        if await self._managed_browser.open(message, actor or message.from_user):
+            return
         text, keyboard = await file_browser_start(self._orch.paths)
-        await send_rich(
-            self._bot,
+        # Directory names must never be treated as file tags or button instructions.
+        await self._bot.send_message(
             message.chat.id,
-            text,
-            SendRichOpts(
-                reply_to_message_id=message.message_id,
-                reply_markup=keyboard,
-                thread_id=get_thread_id(message),
-            ),
+            markdown_to_telegram_html(text),
+            reply_markup=keyboard,
+            message_thread_id=get_thread_id(message),
         )
 
     # -- Interrupt, abort, commands, sessions ----------------------------------
@@ -877,24 +904,25 @@ class TelegramBot:
         text_lower: str,
     ) -> bool | None:
         """Handle commands that don't need the orchestrator. Returns True/None."""
+        if text_lower.startswith("/menu"):
+            await self._on_menu(message)
+            return True
+        if text_lower.startswith("/help"):
+            await self._on_help(message)
+            return True
         if text_lower.startswith("/where"):
             await self._handle_where(chat_id, message)
             return True
         if text_lower.startswith("/leave"):
             await self._handle_leave(chat_id, message)
             return True
-        if text_lower.startswith("/showfiles") and self._orchestrator is not None:
+        if text_lower.startswith(("/files", "/showfiles")) and self._orchestrator is not None:
             await self._on_showfiles(message)
             return True
         return None
 
     async def _on_quick_command(self, chat_id: int, message: Message) -> bool:
-        """Handle a read-only command without the sequential lock.
-
-        ``/model`` is special: when the chat is busy it returns an immediate
-        "agent is working" message; otherwise it acquires the lock for an
-        atomic model switch.
-        """
+        """Handle an immediate command without taking the chat lock."""
         if self._is_for_others(message) or (
             self._config.group_mention_only and not self._is_addressed(message)
         ):
@@ -905,14 +933,6 @@ class TelegramBot:
         direct = await self._dispatch_direct_command(chat_id, message, text_lower)
         if direct is not None or self._orchestrator is None:
             return direct or False
-
-        if text_lower.startswith(("/sessions", "/tasks")):
-            await handle_command(self._orchestrator, self._bot, message)
-            return True
-
-        if text_lower.startswith("/model"):
-            await handle_command(self._orchestrator, self._bot, message)
-            return True
 
         await handle_command(self._orchestrator, self._bot, message)
         return True
@@ -943,6 +963,10 @@ class TelegramBot:
         )
 
     async def _on_command(self, message: Message) -> None:
+        if is_maintenance_command(message.text or message.caption or "") and not can_maintain(
+            self._config, self._agent_name, message, message.from_user
+        ):
+            return
         if self._is_for_others(message):
             return
         if self._config.group_mention_only and not self._is_addressed(message):
@@ -978,7 +1002,7 @@ class TelegramBot:
                 "Topic name updated: %d/%d = %s", message.chat.id, message.message_thread_id, name
             )
 
-    def _build_session_help(self) -> str:  # noqa: C901
+    def _build_session_help(self) -> str:
         """Build the /session hub: explain the system + show commands."""
         providers = self._orch.available_providers
         lines: list[str] = [
@@ -988,21 +1012,7 @@ class TelegramBot:
         ]
 
         if len(providers) == 1:
-            p = next(iter(providers))
-            if p == "claude":
-                lines.append(t("session_help.claude_single"))
-                lines.append(t("session_help.claude_model"))
-            elif p == "codex":
-                lines.append(t("session_help.codex_single"))
-            elif p == "grok":
-                lines.append(t("session_help.grok_single"))
-                lines.append(t("session_help.grok_model"))
-            elif p == "pi":
-                lines.append(t("session_help.pi_single"))
-                lines.append(t("session_help.pi_model"))
-            else:
-                lines.append(t("session_help.gemini_single"))
-                lines.append(t("session_help.gemini_model"))
+            lines.extend(self._single_provider_help_lines(next(iter(providers))))
         else:
             lines.append(t("session_help.default_provider"))
             if "claude" in providers:
@@ -1013,6 +1023,10 @@ class TelegramBot:
                 lines.append(t("session_help.gemini_multi"))
             if "grok" in providers:
                 lines.append(t("session_help.grok_multi"))
+            if "omp" in providers:
+                lines.append(t("session_help.omp_multi"))
+            if "opencode" in providers:
+                lines.append(t("session_help.opencode_multi"))
             if "pi" in providers:
                 lines.append(t("session_help.pi_multi"))
             lines.append(t("session_help.explicit"))
@@ -1028,6 +1042,20 @@ class TelegramBot:
         ]
 
         return fmt(t("session_help.header"), SEP, "\n".join(lines))
+
+    def _single_provider_help_lines(self, provider: str) -> list[str]:
+        """Build session-help lines for a single authenticated provider."""
+        if provider == "claude":
+            return [t("session_help.claude_single"), t("session_help.claude_model")]
+        if provider == "codex":
+            return [t("session_help.codex_single")]
+        if provider == "grok":
+            return [t("session_help.grok_single"), t("session_help.grok_model")]
+        if provider == "pi":
+            return [t("session_help.pi_single"), t("session_help.pi_model")]
+        if provider in ("omp", "opencode"):
+            return [t(f"session_help.{provider}_single")]
+        return [t("session_help.gemini_single"), t("session_help.gemini_model")]
 
     async def _on_session(self, message: Message) -> None:
         """Handle /session: submit a named background session."""
@@ -1056,7 +1084,7 @@ class TelegramBot:
         provider_override: str | None = None
         model_override: str | None = None
         session_followup: str | None = None
-        directive_match = re.match(r"@([a-zA-Z][a-zA-Z0-9_.-]*)\s+", prompt)
+        directive_match = re.match(r"@([a-zA-Z][a-zA-Z0-9_.:/\-]*)\s+", prompt)
         if directive_match:
             key = directive_match.group(1).lower()
             rest = prompt[directive_match.end() :]
@@ -1066,8 +1094,17 @@ class TelegramBot:
                 provider_override, model_override = resolved[0], resolved[1] or None
                 prompt = rest
                 # If key was a provider name, check for optional model after it
-                if key in ("claude", "codex", "gemini", "antigravity", "grok", "pi"):
-                    model_match = re.match(r"([a-zA-Z][a-zA-Z0-9_.\-/]*)\s+", prompt)
+                if key in (
+                    "claude",
+                    "codex",
+                    "gemini",
+                    "antigravity",
+                    "grok",
+                    "opencode",
+                    "omp",
+                    "pi",
+                ):
+                    model_match = re.match(r"([a-zA-Z][a-zA-Z0-9_.:/-]*)\s+", prompt)
                     if model_match:
                         candidate = model_match.group(1).lower()
                         if self._orch.is_known_model(candidate):
@@ -1115,8 +1152,11 @@ class TelegramBot:
                     "gemini": "Gemini",
                     "antigravity": "Antigravity",
                     "grok": "Grok Build",
+                    "opencode": "OpenCode",
+                    "omp": "Oh My Pi",
                     "pi": "Pi",
                 }.get(provider, provider)
+
                 model_info = f" ({model})" if model else ""
                 await send_rich(
                     self._bot,
@@ -1150,7 +1190,7 @@ class TelegramBot:
         await handle_command(self._orch, self._bot, message)
 
     async def _on_restart(self, message: Message) -> None:
-        if self._config.group_mention_only and not self._is_addressed(message):
+        if not can_maintain(self._config, self._agent_name, message, message.from_user):
             return
         from ductor_bot.infra.restart import write_restart_sentinel
 
@@ -1193,7 +1233,29 @@ class TelegramBot:
         key = get_session_key(msg)
         thread_id = get_thread_id(msg)
         set_log_context(operation="cb", chat_id=chat_id)
-        logger.info("Callback data=%s", data[:40])
+        if data.startswith(MANAGED_PREFIX):
+            await self._managed_browser.callback(msg, callback.from_user, data)
+            return
+        if data.startswith("upg:"):
+            if (
+                can_maintain(self._config, self._agent_name, msg, callback.from_user)
+                and msg.from_user
+                and msg.from_user.id == self._bot.id
+                and msg.reply_markup
+                and any(
+                    button.callback_data == data and button.text != data
+                    for row in msg.reply_markup.inline_keyboard
+                    for button in row
+                )
+            ):
+                await self._handle_upgrade_callback(
+                    chat_id, msg.message_id, data, thread_id=thread_id
+                )
+            return
+        if is_maintenance_command(data) or await handle_menu_callback(
+            self, msg, data, actor=callback.from_user
+        ):
+            return
 
         # Resolve display label before data gets rewritten
         display_label: str = data
@@ -1255,10 +1317,6 @@ class TelegramBot:
             await self._handle_queue_cancel(chat_id, data)
             return True
 
-        if data.startswith("upg:"):
-            await self._handle_upgrade_callback(chat_id, message_id, data, thread_id=thread_id)
-            return True
-
         from ductor_bot.orchestrator.selectors.session_selector import is_session_selector_callback
         from ductor_bot.orchestrator.selectors.task_selector import is_task_selector_callback
 
@@ -1285,11 +1343,7 @@ class TelegramBot:
         await edit_selector_response(self._bot, key.chat_id, message_id, resp)
 
     async def _handle_cli_selector(self, key: SessionKey, message_id: int, data: str) -> None:
-        """Handle provider CLI version/upgrade callbacks in-place.
-
-        Unlike the model selector this does not touch session state, so it
-        intentionally does not hold the per-chat lock during a long npm run.
-        """
+        """Handle provider CLI version/upgrade callbacks in-place."""
         from ductor_bot.orchestrator.selectors.cli_selector import handle_cli_callback
 
         resp = await handle_cli_callback(self._orch, key, data)
@@ -1354,29 +1408,9 @@ class TelegramBot:
     async def _handle_file_browser(
         self, key: SessionKey, message_id: int, data: str, *, thread_id: int | None = None
     ) -> None:
-        """Handle file browser navigation or file request."""
+        """Navigate the read-only browser without generating model prompts."""
         chat_id = key.chat_id
-        text, keyboard, prompt = await handle_file_browser_callback(self._orch.paths, data)
-
-        if prompt:
-            # File request: remove the keyboard and send prompt to orchestrator
-            with contextlib.suppress(TelegramBadRequest):
-                await self._bot.edit_message_reply_markup(
-                    chat_id=chat_id, message_id=message_id, reply_markup=None
-                )
-            async with self._sequential.get_lock(key.lock_key):
-                if self._config.streaming.enabled:
-                    fake_msg = await self._bot.send_message(
-                        chat_id,
-                        prompt,
-                        parse_mode=None,
-                        message_thread_id=thread_id,
-                    )
-                    await self._handle_streaming(fake_msg, key, prompt, thread_id=thread_id)
-                else:
-                    await self._handle_non_streaming(None, key, prompt, thread_id=thread_id)
-            return
-
+        text, keyboard = await handle_file_browser_callback(self._orch.paths, data)
         # Directory navigation: edit message in-place
         with contextlib.suppress(TelegramBadRequest):
             await self._bot.edit_message_text(
@@ -1401,14 +1435,29 @@ class TelegramBot:
 
     # -- Messages --------------------------------------------------------------
 
+    def _group_delivery(self, message: Message) -> Delivery:
+        mode = self._config.group_quiet
+        if mode == "off" or message.chat.type not in ("group", "supergroup"):
+            return "normal"
+        if mode == "reply_only" and not is_reply_to_bot(message, self._bot_id):
+            return "silent"
+        return "quiet"
+
     async def _on_message(self, message: Message) -> None:
+        if await self._managed_browser.reply(message):
+            return
         text = await self._resolve_text(message)
-        if text is None:
+        if text is None or is_maintenance_command(text):
             return
 
         key = get_session_key(message)
         thread_id = get_thread_id(message)
-        logger.debug("Message text=%s", text[:80])
+        delivery = self._group_delivery(message)
+        if delivery != "normal":
+            await self._handle_non_streaming(
+                message, key, text, thread_id=thread_id, delivery=delivery
+            )
+            return
 
         # #63: status_reaction (stage-based) wins over seen_reaction (one-shot).
         # Both enabled would fight over the same Telegram emoji slot.
@@ -1433,7 +1482,7 @@ class TelegramBot:
         except Exception:
             logger.debug("Failed to set seen reaction", exc_info=True)
 
-    async def _resolve_text(self, message: Message) -> str | None:  # noqa: PLR0911
+    async def _resolve_text(self, message: Message) -> str | None:
         """Extract processable text from *message* (plain text or media prompt)."""
         if should_drop_in_group(
             message,
@@ -1446,13 +1495,20 @@ class TelegramBot:
         if has_media(message):
             paths = self._orch.paths
             media_prompt = await resolve_media_text(
-                self._bot, message, paths.telegram_files_dir, paths.workspace
+                self._bot,
+                message,
+                paths,
+                notify_on_error=message.chat.type not in ("group", "supergroup")
+                or (
+                    self._config.group_media_error_notify
+                    and self._group_delivery(message) != "silent"
+                ),
+                absolute_paths=self._config.has_host_projects,
             )
             if media_prompt is None:
                 return None
             return prepend_reply_to_media(message, media_prompt)
         if not message.text:
-            # Forwarded quizzes/polls carry no Message.text.
             poll_text = poll_to_text(message)
             if poll_text is not None:
                 return build_reply_prompt(message, poll_text)
@@ -1490,6 +1546,7 @@ class TelegramBot:
         text: str,
         *,
         thread_id: int | None = None,
+        delivery: Delivery = "normal",
     ) -> None:
         """Non-streaming flow: one-shot orchestrator call -> Telegram delivery.
 
@@ -1506,6 +1563,7 @@ class TelegramBot:
                 allowed_roots=self.file_roots(self._orch.paths),
                 message=reply_to,
                 reply_to=reply_to,
+                delivery=delivery,
                 thread_id=thread_id,
                 scene_config=self._config.scene,
             ),
@@ -1631,7 +1689,7 @@ class TelegramBot:
     async def _sync_commands(self) -> None:
         from aiogram.types import BotCommandScopeAllGroupChats, BotCommandScopeAllPrivateChats
 
-        desired = _BOT_COMMANDS
+        desired = picker_commands()
 
         # Clear legacy scoped commands (previous versions set per-scope lists).
         # Telegram keeps scoped commands independently — they must be deleted
@@ -1693,6 +1751,7 @@ class TelegramBot:
     async def shutdown(self) -> None:
         await _cancel_task(self._restart_watcher)
         await _cancel_task(self._group_audit_task)
+        await _cancel_task(self._progress_task)
         if self._update_observer:
             await self._update_observer.stop()
         if self._orchestrator:

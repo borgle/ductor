@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 
+from ductor_bot._home_defaults.workspace.tools.agent_tools._agent_paths import (
+    check_agent_home,
+    is_agent_name,
+)
 from ductor_bot.i18n import t_rich
 from ductor_bot.workspace.paths import DuctorPaths, resolve_paths
 
@@ -71,7 +76,7 @@ def load_agents_registry(paths: DuctorPaths) -> list[dict[str, object]]:
 
 def fetch_live_health() -> dict[str, dict[str, object]]:
     """Query the internal API for live agent health. Returns empty dict on failure."""
-    import urllib.request
+    from http.client import HTTPConnection, HTTPException
 
     from ductor_bot.multiagent.internal_api import _DEFAULT_PORT
 
@@ -86,15 +91,22 @@ def fetch_live_health() -> dict[str, dict[str, object]]:
             pass
 
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/interagent/health")
-        opener = urllib.request.build_opener()
-        with opener.open(req, timeout=2) as resp:
-            data = json.loads(resp.read())
-    except Exception:
+        token = paths.internal_token_path.read_text(encoding="utf-8").strip()
+        connection = HTTPConnection("127.0.0.1", port, timeout=2)
+        try:
+            connection.request(
+                "GET", "/interagent/health", headers={"Authorization": f"Bearer {token}"}
+            )
+            with connection.getresponse() as resp:
+                if resp.status != 200:
+                    return {}
+                data = json.loads(resp.read())
+        finally:
+            connection.close()
+    except (OSError, HTTPException, ValueError, OverflowError):
         return {}
-    else:
-        result: dict[str, dict[str, object]] = data.get("agents", {})
-        return result
+    result: dict[str, dict[str, object]] = data.get("agents", {})
+    return result
 
 
 def print_agents_status(agents: list[dict[str, object]], *, bot_running: bool = False) -> None:
@@ -158,7 +170,12 @@ def _parse_int_list(raw: str, *, allow_negative: bool = False) -> list[int]:
     return result
 
 
-def validate_agent_name(name: str | None, agents: list[dict[str, object]]) -> str | None:
+def validate_agent_name(
+    name: str | None,
+    agents: list[dict[str, object]],
+    *,
+    home: Path | None = None,
+) -> str | None:
     """Validate an agent name for ``ductor agents add``. Returns clean name or None on error."""
     if not name:
         _console.print(t_rich("agents.add.usage"))
@@ -167,6 +184,15 @@ def validate_agent_name(name: str | None, agents: list[dict[str, object]]) -> st
     if name == "main":
         _console.print(t_rich("agents.add.reserved"))
         return None
+    if not is_agent_name(name):
+        _console.print(t_rich("agents.add.invalid_path"))
+        return None
+    if home is not None:
+        try:
+            check_agent_home(home / "agents" / name)
+        except ValueError:
+            _console.print(t_rich("agents.add.invalid_path"))
+            return None
     if any(str(a.get("name", "")).lower() == name for a in agents):
         _console.print(t_rich("agents.add.exists", name=name))
         return None
@@ -201,7 +227,7 @@ def agents_add(rest: list[str]) -> None:
 
     paths = resolve_paths()
     agents = load_agents_registry(paths)
-    name = validate_agent_name(rest[0] if rest else None, agents)
+    name = validate_agent_name(rest[0] if rest else None, agents, home=paths.ductor_home)
     if name is None:
         return
 
@@ -233,7 +259,7 @@ def agents_add(rest: list[str]) -> None:
 
     provider: str | None = questionary.select(
         t_rich("agents.add.prompt_provider"),
-        choices=["claude", "codex", "gemini", "antigravity", "grok", "pi"],
+        choices=["claude", "codex", "gemini", "antigravity", "grok", "opencode", "pi"],
         default="claude",
     ).ask()
     if provider is None:
@@ -298,7 +324,8 @@ def agents_remove(rest: list[str]) -> None:
     agents_path = paths.ductor_home / "agents.json"
     atomic_json_save(agents_path, remaining)
     _console.print(t_rich("agents.remove.done", name=name))
-    _console.print(t_rich("agents.remove.data_hint", path=paths.ductor_home / "agents" / name))
+    if is_agent_name(name):
+        _console.print(t_rich("agents.remove.data_hint", path=paths.ductor_home / "agents" / name))
 
 
 def cmd_agents(args: list[str]) -> None:

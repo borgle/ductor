@@ -22,6 +22,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import yaml
@@ -38,7 +39,9 @@ _SKIP_DIRS: frozenset[str] = frozenset(
 
 _SKILL_SYNC_INTERVAL = 30.0
 _MANAGED_MARKER = ".ductor_managed"
-_SYNCABLE_PROVIDERS: frozenset[str] = frozenset({"claude", "codex", "gemini", "grok", "pi"})
+_SYNCABLE_PROVIDERS: frozenset[str] = frozenset(
+    {"claude", "codex", "gemini", "grok", "opencode", "pi"}
+)
 
 
 def _load_skill_sync_config(config_path: Path) -> tuple[bool, frozenset[str]]:
@@ -107,61 +110,72 @@ def _has_valid_skill_frontmatter(skill_dir: Path) -> bool:
         lines = skill_md.read_text(encoding="utf-8").splitlines()
     except OSError:
         return False
+    return parse_skill_frontmatter(lines) is not None
+
+
+def parse_skill_frontmatter(lines: list[str]) -> dict[str, object] | None:
+    """Parse the same required skill metadata for sync and local discovery."""
     if not lines or lines[0].strip() != "---":
-        return False
+        return None
     end_index = -1
     for index, line in enumerate(lines[1:], start=1):
         if line.strip() == "---":
             end_index = index
             break
     if end_index <= 1:
-        return False
+        return None
     try:
-        metadata = yaml.safe_load("\n".join(lines[1:end_index]))
-    except yaml.YAMLError:
-        return False
+        header = "\n".join(lines[1:end_index])
+        if any(isinstance(token, yaml.tokens.AliasToken) for token in yaml.scan(header)):
+            return None
+        metadata = yaml.safe_load(header)
+    except (yaml.YAMLError, RecursionError, ValueError):
+        return None
     if not isinstance(metadata, dict):
-        return False
+        return None
     name = metadata.get("name")
     description = metadata.get("description")
-    return (
+    valid = (
         isinstance(name, str)
         and bool(name.strip())
         and isinstance(description, str)
         and bool(description.strip())
     )
+    return metadata if valid else None
 
 
-def _cli_skill_dirs(  # noqa: C901
-    enabled_providers: frozenset[str] | None = None,
-) -> dict[str, Path]:
+def _cli_skill_dirs(enabled_providers: frozenset[str] | None = None) -> dict[str, Path]:
     """Return skill directories for installed CLIs.
 
     Only includes CLIs whose home directory exists on disk and whose sync is
     enabled. ``enabled_providers=None`` (the default) means all providers.
     Uses the same detection pattern as ``cli/auth.py``.
     """
+    specs: tuple[tuple[str, Callable[[], Path]], ...] = (
+        ("claude", lambda: Path.home() / ".claude"),
+        ("codex", lambda: Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))),
+        ("gemini", lambda: Path.home() / ".gemini"),
+        ("grok", lambda: Path(os.environ.get("GROK_HOME", str(Path.home() / ".grok")))),
+        (
+            "opencode",
+            lambda: (
+                Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "opencode"
+            ),
+        ),
+        (
+            "pi",
+            lambda: Path(
+                os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent"))
+            ),
+        ),
+    )
     dirs: dict[str, Path] = {}
-    if enabled_providers is None or "claude" in enabled_providers:
-        claude_home = Path.home() / ".claude"
-        if claude_home.is_dir():
-            dirs["claude"] = claude_home / "skills"
-    if enabled_providers is None or "codex" in enabled_providers:
-        codex_home = Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))
-        if codex_home.is_dir():
-            dirs["codex"] = codex_home / "skills"
-    if enabled_providers is None or "gemini" in enabled_providers:
-        gemini_home = Path.home() / ".gemini"
-        if gemini_home.is_dir():
-            dirs["gemini"] = gemini_home / "skills"
-    if enabled_providers is None or "grok" in enabled_providers:
-        grok_home = Path(os.environ.get("GROK_HOME", str(Path.home() / ".grok")))
-        if grok_home.is_dir():
-            dirs["grok"] = grok_home / "skills"
-    if enabled_providers is None or "pi" in enabled_providers:
-        pi_home = Path(os.environ.get("PI_CODING_AGENT_DIR", str(Path.home() / ".pi" / "agent")))
-        if pi_home.is_dir():
-            dirs["pi"] = pi_home / "skills"
+    for name, home_fn in specs:
+        if enabled_providers is not None and name not in enabled_providers:
+            continue
+        home = home_fn()
+        if home.is_dir():
+            dirs[name] = home / "skills"
     return dirs
 
 
@@ -366,7 +380,7 @@ def sync_skills(paths: DuctorPaths, *, docker_active: bool = False) -> None:
     """Multi-way skill directory sync: ductor workspace <-> CLI skill dirs.
 
     Syncs between ductor workspace, ~/.claude/skills, ~/.codex/skills,
-    and ~/.gemini/skills.
+    ~/.gemini/skills, ~/.grok/skills, and ~/.config/opencode/skills.
 
     When *docker_active* is ``True``, copies are used instead of symlinks
     so skills resolve inside the Docker container.
@@ -399,8 +413,8 @@ def sync_skills(paths: DuctorPaths, *, docker_active: bool = False) -> None:
     for reg in registries.values():
         all_names.update(reg.keys())
 
-    # Priority order: ductor > claude > codex > gemini
-    priority = ("ductor", "claude", "codex", "gemini", "grok", "pi")
+    # Priority order: ductor > claude > codex > gemini > grok > opencode
+    priority = ("ductor", "claude", "codex", "gemini", "grok", "opencode", "pi")
     for skill_name in sorted(all_names):
         canonical = _resolve_canonical(
             skill_name,

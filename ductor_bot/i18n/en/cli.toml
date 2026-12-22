@@ -30,7 +30,6 @@ stopping_docker = "[dim]Stopping Docker container '{name}'...[/dim]"
 docker_stopped = "[green]Docker container stopped.[/green]"
 stopping_bot = "[dim]Stopping bot (pid={pid})...[/dim]"
 bot_stopped = "[green]Bot stopped.[/green]"
-killed_extra = "[dim]Killed {count} remaining ductor process(es).[/dim]"
 no_instance = "[dim]No running bot instance found.[/dim]"
 
 [lifecycle.uninstall]
@@ -230,6 +229,7 @@ empty = "[dim]No sub-agents configured.[/dim]"
 add_hint = "[dim]Use 'ductor agents add <name>' to create one.[/dim]"
 
 [agents.add]
+invalid_path = "[bold red]Choose a valid agent directory name and a path without links.[/bold red]"
 usage = "[bold red]Usage: ductor agents add <name>[/bold red]"
 reserved = "[bold red]Name 'main' is reserved.[/bold red]"
 exists = "[bold red]Agent '{name}' already exists.[/bold red]"

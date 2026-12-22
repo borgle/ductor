@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -10,7 +11,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from ductor_bot.cli._log_redact import redact_cmd_for_log
-from ductor_bot.cli.antigravity_provider import _safe_command_for_logging
+from ductor_bot.cli.antigravity_provider import AntigravityCLI
+from ductor_bot.cli.base import CLIConfig
 from ductor_bot.cli.claude_provider import _log_cmd as log_claude_cmd
 from ductor_bot.cli.codex_provider import _log_cmd as log_codex_cmd
 from ductor_bot.cli.gemini_provider import _log_cmd as log_gemini_cmd
@@ -182,32 +184,67 @@ async def test_docker_debug_log_masks_embedded_url_credentials(
         paths,
     )
 
+    paths.env_file.write_text(f"api.key={_FAKE_DATABASE_VALUE}\n")
+    env_paths: list[Path] = []
+
     async def mock_exec(*args: str, **_kwargs: object) -> tuple[int, str]:
         command = " ".join(args)
         if "container inspect" in command:
             return 1, ""
+        if args[:2] == ("docker", "run"):
+            assert _FAKE_DATABASE_VALUE not in command
+            path = Path(args[args.index("--env-file") + 1])
+            assert (
+                await asyncio.to_thread(path.read_text)
+            ).strip() == f"api.key={_FAKE_DATABASE_VALUE}"
+            env_paths.append(path)
         return 0, "ok"
 
     with (
         caplog.at_level(logging.DEBUG),
         patch("shutil.which", return_value="/usr/bin/docker"),
         patch.object(manager, "_exec", new=AsyncMock(side_effect=mock_exec)),
-        patch.object(
-            manager,
-            "_env_secret_flags",
-            return_value=["-e", f"api.key={_FAKE_DATABASE_VALUE}"],
-        ),
     ):
         await manager.setup()
 
     assert _FAKE_DATABASE_VALUE not in caplog.text
-    assert "api.key=***" in caplog.text
+    assert len(env_paths) == 1
+    assert not env_paths[0].exists()
 
 
-def test_antigravity_safe_command_redacts_before_truncation() -> None:
-    safe = _safe_command_for_logging(_CMD)
-    rendered = " ".join(safe)
+async def test_antigravity_does_not_log_a_failed_launch(caplog: pytest.LogCaptureFixture) -> None:
+    cli = AntigravityCLI(
+        CLIConfig(provider="antigravity", cli_parameters=["--log-file", _FAKE_SECRET])
+    )
+    with (
+        caplog.at_level(logging.DEBUG),
+        patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError),
+    ):
+        response = await cli.send(_FAKE_DATABASE_VALUE)
+    assert response.is_error
+    assert _FAKE_SECRET not in caplog.text
+    assert _FAKE_DATABASE_VALUE not in caplog.text
 
-    assert _FAKE_SECRET not in rendered
-    assert "GITHUB_TOKEN=***" in rendered
-    assert "DUCTOR_CHAT_ID=42" in rendered
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "Authorization: Bearer plainsecret",
+        '{"access_token": "plainsecret"}',
+        'MY_API_KEY="quoted plainsecret phrase"',
+        "https://name:plainsecret@site.invalid/page",
+        "-----BEGIN PRIVATE KEY-----\nplainsecret\n-----END PRIVATE KEY-----",
+        "ghp_plainsecret",
+        "123456789:plainsecret",
+        r"C:\private\plainsecret",
+        "/private/plainsecret",
+    ],
+)
+def test_redact_error_text(diagnostic: str) -> None:
+    from ductor_bot.cli._log_redact import redact_error_text
+
+    result = redact_error_text(f"Timeout\n{diagnostic}\n" + "x" * 1500)
+    assert result.startswith("Timeout")
+    assert "plainsecret" not in result
+    assert "[redacted]" in result
+    assert len(result) <= 500

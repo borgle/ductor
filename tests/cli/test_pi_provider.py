@@ -236,7 +236,6 @@ class TestPiHelpersAndRouting:
         try:
             set_pi_models(("pi/opencode-go/deepseek-v4.1-flash",))
             assert ModelRegistry.provider_for("pi/opencode-go/deepseek-v4.1-flash") == "pi"
-            assert ModelRegistry.provider_for("opencode-go/deepseek-v4.1-flash") == "pi"
             assert ModelRegistry.provider_for("sonnet") == "claude"
         finally:
             reset_pi_models()

@@ -3,25 +3,29 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from ductor_bot.cli.auth import AuthStatus, check_all_auth
+from ductor_bot.cli.auth import check_all_auth, provider_available
 from ductor_bot.cli.codex_utils import split_codex_model_id
+from ductor_bot.cli.opencode_aliases import shorten_opencode_model_id
 from ductor_bot.cli.pi_utils import split_pi_model_id
 from ductor_bot.config import (
     ANTIGRAVITY_MODELS_ORDERED,
     CLAUDE_MODELS_ORDERED,
-    CLAUDE_SUPPORTED_EFFORTS,
     CODEX_SUPPORTED_EFFORTS_FALLBACK,
-    GROK_SUPPORTED_EFFORTS,
     PI_MODEL_PREFIX,
-    PI_SUPPORTED_EFFORTS,
+    STATIC_EFFORTS,
     get_antigravity_models,
     get_gemini_models,
     get_grok_models_ordered,
+    get_opencode_default_model,
+    get_opencode_models_ordered,
+    get_opencode_recent_models,
     get_pi_models_ordered,
     update_config_file_async,
 )
@@ -120,16 +124,14 @@ def _supported_efforts(orch: Orchestrator, model_id: str) -> tuple[str, ...]:
 
     Claude accepts a fixed set (incl. ``max``). Codex uses the live model
     cache when available, else a fallback constant so ``max`` is still
-    rejected. Other providers don't use reasoning effort.
+    rejected. Other static provider levels come from the shared CLI configuration.
     """
     provider = orch.models.provider_for(model_id)
-    if provider == "claude":
-        return CLAUDE_SUPPORTED_EFFORTS
-    if provider == "grok":
-        return GROK_SUPPORTED_EFFORTS
-    if provider == "pi":
-        return PI_SUPPORTED_EFFORTS
+    if provider in STATIC_EFFORTS:
+        return STATIC_EFFORTS[provider]
     if provider == "codex":
+        if model_id in orch.config.codex_local_models:
+            return ()
         codex_cache = (
             orch._observers.codex_cache_obs.get_cache() if orch._observers.codex_cache_obs else None
         )
@@ -147,13 +149,12 @@ def _validate_reasoning_effort(
 ) -> str | None:
     """Return a user-facing error when the effort is unsupported by the provider.
 
-    Providers without a reasoning-effort concept (gemini/antigravity) skip
-    validation; codex/claude/grok validate against their supported set (an empty
-    set rejects any effort).
+    Only providers with a known effort selector accept effort changes.
     """
     if not reasoning_effort:
         return None
-    if orch.models.provider_for(model_id) not in ("codex", "claude", "grok", "pi"):
+    provider = orch.models.provider_for(model_id)
+    if provider != "codex" and provider not in STATIC_EFFORTS:
         return None
 
     supported = _supported_efforts(orch, model_id)
@@ -179,13 +180,44 @@ def _gemini_models_for_selector() -> list[str]:
     # Prefer stable models before previews in the selector.
     stable = [model for model in models if "preview" not in model]
     preview = [model for model in models if "preview" in model]
-    return list(dict.fromkeys([*_GEMINI_ALIAS_ORDER, *stable, *preview]))
+    return [*_GEMINI_ALIAS_ORDER, *stable, *preview]
 
 
 def _antigravity_models_for_selector() -> list[str]:
     """Return the agy default, then models discovered from ``agy models``."""
     discovered = sorted(get_antigravity_models())
-    return list(dict.fromkeys([*ANTIGRAVITY_MODELS_ORDERED, *discovered]))
+    return [*ANTIGRAVITY_MODELS_ORDERED, *discovered]
+
+
+def _button_label(model_id: str) -> str:
+    """Compact button label while preserving identity in callback data."""
+    return model_id.removeprefix("gemini-").removeprefix("auto-")
+
+
+def _rows_of(buttons: list[Button], *, per_row: int = 2) -> list[list[Button]]:
+    """Split buttons into rows of at most *per_row* (readability on mobile)."""
+    return [buttons[i : i + per_row] for i in range(0, len(buttons), per_row)]
+
+
+def _chunk_buttons(
+    model_ids: list[str],
+    *,
+    columns: int = 2,
+    label_fn: Callable[[str], str] | None = None,
+) -> list[list[Button]]:
+    rows: list[list[Button]] = []
+    for index in range(0, len(model_ids), columns):
+        chunk = model_ids[index : index + columns]
+        rows.append(
+            [
+                Button(
+                    text=label_fn(model_id) if label_fn else _button_label(model_id),
+                    callback_data=f"ms:m:{model_id}",
+                )
+                for model_id in chunk
+            ]
+        )
+    return rows
 
 
 # Telegram tolerates large keyboards, but Matrix renders every button as a
@@ -196,7 +228,16 @@ _BROWSER_PAGE_SIZE_MX = 5
 _SEARCH_PROMPT_TTL = 300.0
 _SEARCH_QUERY_MAX_LEN = 120
 
-PROVIDERS: tuple[str, ...] = ("claude", "codex", "gemini", "antigravity", "grok", "pi")
+PROVIDERS: tuple[str, ...] = (
+    "claude",
+    "codex",
+    "gemini",
+    "antigravity",
+    "grok",
+    "opencode",
+    "omp",
+    "pi",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -207,21 +248,12 @@ class _ModelEntry:
     label: str
     description: str = ""
     underlying: str = ""
-
-
-def _button_label(model_id: str) -> str:
-    """Compact button label while preserving identity in callback data."""
-    return model_id.removeprefix("gemini-").removeprefix("auto-")
+    callback: str = ""
 
 
 def _fit_button_label(label: str, *, limit: int = 60) -> str:
     """Clamp a label to Telegram's inline-button text limit."""
     return label if len(label) <= limit else f"{label[: limit - 1]}…"
-
-
-def _rows_of(buttons: list[Button], *, per_row: int = 2) -> list[list[Button]]:
-    """Split buttons into rows of at most *per_row* (readability on mobile)."""
-    return [buttons[i : i + per_row] for i in range(0, len(buttons), per_row)]
 
 
 def _page_size(key: SessionKey) -> int:
@@ -234,8 +266,33 @@ def _codex_cache(orch: Orchestrator) -> CodexModelCache | None:
     return observer.get_cache() if observer else None
 
 
-def _model_entries(  # noqa: PLR0911
-    provider: str, codex_cache: CodexModelCache | None
+def _opencode_entries() -> list[_ModelEntry]:
+    ordered = _opencode_selector_models()
+    default_model = get_opencode_default_model()
+    model_names = [model_id.split("/", 1)[-1] for model_id in ordered]
+    duplicate_names = {name for name in model_names if model_names.count(name) > 1}
+
+    def _label(model_id: str) -> str:
+        provider, separator, model_name = model_id.partition("/")
+        label = shorten_opencode_model_id(model_id) if separator else model_id
+        if model_name in duplicate_names:
+            label = f"{provider}: {model_name}" if separator else label
+        if model_id == default_model:
+            label = f"* {label}"
+        return label
+
+    return [
+        _ModelEntry(
+            model_id=model_id,
+            label=_label(model_id),
+            callback=f"ms:o:{index}:{_model_fingerprint(model_id)}",
+        )
+        for index, model_id in enumerate(ordered)
+    ]
+
+
+def _model_entries(  # noqa: C901, PLR0911
+    orch: Orchestrator, provider: str
 ) -> list[_ModelEntry]:
     """Return the ordered, searchable model catalog for *provider*."""
     if provider == "claude":
@@ -245,9 +302,20 @@ def _model_entries(  # noqa: PLR0911
             _ModelEntry(model_id=m, label=_button_label(m)) for m in _gemini_models_for_selector()
         ]
     if provider == "antigravity":
-        return [_ModelEntry(model_id=m, label=m) for m in _antigravity_models_for_selector()]
+        return [
+            _ModelEntry(
+                model_id=name,
+                label=name,
+                callback=f"ms:a:{index}:{_model_fingerprint(name)}",
+            )
+            for index, name in enumerate(_antigravity_models_for_selector())
+        ]
     if provider == "grok":
         return [_ModelEntry(model_id=m, label=m) for m in get_grok_models_ordered()]
+    if provider == "opencode":
+        return _opencode_entries()
+    if provider == "omp":
+        return [_ModelEntry(model_id=alias, label=alias) for alias in orch.config.omp_models]
     if provider == "pi":
         pi_entries: list[_ModelEntry] = []
         for model_id in get_pi_models_ordered():
@@ -266,11 +334,15 @@ def _model_entries(  # noqa: PLR0911
                 )
         return pi_entries
     if provider == "codex":
-        models = codex_cache.models if codex_cache else []
-        codex_entries: list[_ModelEntry] = []
+        entries: list[_ModelEntry] = [
+            _ModelEntry(model_id=alias, label=alias, underlying="local")
+            for alias in orch.config.codex_local_models
+        ]
+        cache = _codex_cache(orch)
+        models = cache.models if cache else []
         for model in models:
             parts = split_codex_model_id(model.id)
-            codex_entries.append(
+            entries.append(
                 _ModelEntry(
                     model_id=model.id,
                     label=model.display_name or model.id,
@@ -278,7 +350,7 @@ def _model_entries(  # noqa: PLR0911
                     underlying=parts[0] if parts is not None else "",
                 )
             )
-        return codex_entries
+        return entries
     return []
 
 
@@ -354,6 +426,8 @@ def _no_models_text(header: str, provider: str, query: str) -> str:
         return f"{header}\n\n{t('model.no_codex')}"
     if provider == "gemini":
         return f"{header}\n\n{t('model.no_gemini')}"
+    if provider == "opencode":
+        return f"{header}\n\n{t('model.no_opencode')}"
     return f"{header}\n\n{t('model.no_models', provider=provider.upper())}"
 
 
@@ -367,15 +441,17 @@ def _browser_rows(  # noqa: PLR0913
     underlying: str = "",
     prefix_underlying: bool = False,
     back_callback: str = "ms:b:root",
+    columns: int = 2,
 ) -> list[list[Button]]:
     rows = _rows_of(
         [
             Button(
                 text=_fit_button_label(_entry_label(entry, prefix_underlying=prefix_underlying)),
-                callback_data=f"ms:m:{entry.model_id}",
+                callback_data=entry.callback or f"ms:m:{entry.model_id}",
             )
             for entry in entries
-        ]
+        ],
+        per_row=columns,
     )
 
     if pages > 1:
@@ -429,11 +505,7 @@ async def consume_model_search(
     key: SessionKey,
     text: str,
 ) -> SelectorResponse | None:
-    """Consume *text* as a model filter when the browser asked for one.
-
-    Returns ``None`` for anything that is not a pending search query (including
-    stale prompts and slash commands) so normal message routing continues.
-    """
+    """Consume *text* as a model filter when the browser asked for one."""
     state = orch._model_browser.get(key)
     if state is None or not state.awaiting_query:
         return None
@@ -442,8 +514,6 @@ async def consume_model_search(
         return None
 
     query = text.strip()
-    # Never swallow commands, directives, or full prompts: only short plain
-    # text is treated as a filter keyword.
     if not query or query.startswith(("/", "@")) or len(query) > _SEARCH_QUERY_MAX_LEN:
         clear_awaiting_model_search(orch, key)
         return None
@@ -486,7 +556,7 @@ async def _open_backend(
     if query or page:
         return await _show_models(orch, key, provider, query=query, page=page)
 
-    entries = _model_entries(provider, _codex_cache(orch))
+    entries = _model_entries(orch, provider)
     groups = _underlying_groups(entries)
     if len(groups) > 1:
         return await _underlying_step(orch, key, provider, entries=entries, groups=groups)
@@ -503,7 +573,7 @@ async def _underlying_step(
 ) -> SelectorResponse:
     """Let the user pick the underlying provider for a multi-provider backend."""
     if entries is None:
-        entries = _model_entries(provider, _codex_cache(orch))
+        entries = _model_entries(orch, provider)
     if groups is None:
         groups = _underlying_groups(entries)
     if len(groups) <= 1:
@@ -519,7 +589,7 @@ async def _underlying_step(
         for name, count in groups
     ]
     rows = _rows_of(buttons)
-    rows.append([Button(text=t("model.btn_all_models"), callback_data=f"ms:a:{provider}")])
+    rows.append([Button(text=t("model.btn_all_models"), callback_data=f"ms:l:{provider}")])
     rows.append(
         [
             Button(text=t("model.btn_search"), callback_data=f"ms:s:{provider}"),
@@ -542,7 +612,7 @@ async def _show_models(  # noqa: PLR0913
     underlying: str = "",
 ) -> SelectorResponse:
     """Render one page of a provider's (optionally filtered) model catalog."""
-    all_entries = _model_entries(provider, _codex_cache(orch))
+    all_entries = _model_entries(orch, provider)
     groups = _underlying_groups(all_entries)
     entries = all_entries
     if underlying:
@@ -584,6 +654,7 @@ async def _show_models(  # noqa: PLR0913
         underlying=underlying,
         prefix_underlying=prefix_underlying,
         back_callback=back_callback,
+        columns=1 if provider == "antigravity" else 2,
     )
     text = _browser_text(
         header,
@@ -631,7 +702,7 @@ def is_model_selector_callback(data: str) -> bool:
 # ---------------------------------------------------------------------------
 
 
-async def model_selector_start(
+async def model_selector_start(  # noqa: C901
     orch: Orchestrator,
     key: SessionKey,
 ) -> SelectorResponse:
@@ -640,8 +711,10 @@ async def model_selector_start(
     Returns a ``SelectorResponse``. Buttons are ``None`` when no providers
     are authenticated.
     """
-    auth = await asyncio.to_thread(check_all_auth)
-    authed = [name for name, res in auth.items() if res.status == AuthStatus.AUTHENTICATED]
+    auth = await asyncio.to_thread(check_all_auth, orch.config.claude_account_dir)
+    authed = [
+        name for name, result in auth.items() if provider_available(orch.config, name, result)
+    ]
 
     header = await _status_line(orch, key)
 
@@ -664,6 +737,10 @@ async def model_selector_start(
         buttons.append(Button(text="ANTIGRAVITY", callback_data="ms:p:antigravity"))
     if "grok" in authed:
         buttons.append(Button(text="GROK BUILD", callback_data="ms:p:grok"))
+    if "opencode" in authed:
+        buttons.append(Button(text="OPENCODE", callback_data="ms:p:opencode"))
+    if "omp" in authed:
+        buttons.append(Button(text="OH MY PI", callback_data="ms:p:omp"))
     if "pi" in authed:
         buttons.append(Button(text="PI", callback_data="ms:p:pi"))
 
@@ -683,7 +760,7 @@ async def effort_selector_start(
     default. The buttons use a dedicated ``ms:e:<effort>`` callback so they route
     to the per-session apply path, distinct from the ``/model`` wizard's
     ``ms:r`` step (which sets the global default for the main chat). Providers
-    without reasoning effort (gemini/antigravity) return an info message only.
+    without reasoning effort (Gemini and OpenCode) return an info message only.
     """
     # Effort range is scoped to the active session's model (main DM session has
     # its own model/effort, like a topic). Fall back to the config default model
@@ -724,30 +801,25 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
     payload = parts[1] if len(parts) > 1 else ""
     extra = parts[2] if len(parts) > 2 else ""
 
+    if action == "b" and payload == "root":
+        return await model_selector_start(orch, key)
     if action == "p":
-        # Opening a provider starts a fresh, unfiltered browse.
         if payload not in PROVIDERS:
             return await model_selector_start(orch, key)
-        page = int(extra) if extra.isdigit() else 0
-        return await _open_backend(orch, key, payload, page=page)
-
+        return await _open_backend(orch, key, payload)
     if action == "u":
         if payload not in PROVIDERS:
             return await model_selector_start(orch, key)
         return await _underlying_step(orch, key, payload)
-
     if action == "v":
         if payload not in PROVIDERS:
             return await model_selector_start(orch, key)
         return await _show_models(orch, key, payload, underlying=extra)
-
-    if action == "a":
+    if action == "l":
         if payload not in PROVIDERS:
             return await model_selector_start(orch, key)
         return await _show_models(orch, key, payload)
-
     if action == "g":
-        # Page navigation preserves the active filter.
         state = orch._model_browser.get(key)
         if state is None:
             return await model_selector_start(orch, key)
@@ -760,30 +832,16 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
             page=page,
             underlying=state.underlying,
         )
-
     if action == "s":
         state = orch._model_browser.get(key)
         provider = payload or (state.provider if state else "")
         if provider not in PROVIDERS:
             return await model_selector_start(orch, key)
         return await _search_prompt(orch, key, provider)
-
     if action == "c":
         orch._model_browser.pop(key, None)
         return await model_selector_start(orch, key)
-
-    if action == "m":
-        return await _handle_model_selected(orch, key, payload)
-
-    if action == "r":
-        return await _handle_reasoning_selected(orch, key, effort=payload, model_id=extra)
-
-    if action == "e":
-        return await _handle_effort_selected(orch, key, effort=payload)
-
     if action == "b":
-        if payload == "root":
-            return await model_selector_start(orch, key)
         state = orch._model_browser.get(key)
         if state is not None and state.provider == payload:
             return await _show_models(
@@ -795,6 +853,29 @@ async def handle_model_callback(  # noqa: C901, PLR0911, PLR0912
                 underlying=state.underlying,
             )
         return await _open_backend(orch, key, payload)
+
+    if action == "m":
+        return await _handle_model_selected(orch, key, payload)
+
+    if action in ("o", "a"):
+        models = (
+            _opencode_selector_models() if action == "o" else _antigravity_models_for_selector()
+        )
+        try:
+            model_id = models[int(payload)]
+        except (ValueError, IndexError):
+            logger.warning("Invalid model selection")
+            return SelectorResponse(text=t("model.unknown_action"))
+        if not payload.isdecimal() or extra != _model_fingerprint(model_id):
+            logger.warning("Stale model selection")
+            return SelectorResponse(text=t("model.unknown_action"))
+        return await _handle_model_selected(orch, key, model_id)
+
+    if action == "r":
+        return await _handle_reasoning_selected(orch, key, effort=payload, model_id=extra)
+
+    if action == "e":
+        return await _handle_effort_selected(orch, key, effort=payload)
 
     logger.warning("Unknown model selector callback: %s", data)
     return SelectorResponse(text=t("model.unknown_action"))
@@ -890,6 +971,8 @@ async def switch_model(
 
     Shared by ``/model <name>`` text command and the wizard callbacks.
     """
+    if orch.models.provider_for(model_id) == "omp" and model_id not in orch.config.omp_models:
+        return t("model.unknown_action")
     is_topic = key.topic_id is not None
     active_session = await orch._sessions.get_active(key)
 
@@ -1015,7 +1098,7 @@ async def _status_line(orch: Orchestrator, key: SessionKey) -> str:
         model, provider = orch.resolve_runtime_target(orch._config.model)
         effort = orch._config.reasoning_effort
 
-    if provider in ("codex", "claude", "grok", "pi") and effort and effort != "default":
+    if (provider == "codex" or provider in STATIC_EFFORTS) and effort and effort != "default":
         current = (
             f"{t('model.header')}\n{t('model.current_with_effort', model=model, effort=effort)}"
         )
@@ -1030,6 +1113,162 @@ async def _status_line(orch: Orchestrator, key: SessionKey) -> str:
     return current
 
 
+async def _build_model_step(
+    provider: str,
+    header: str,
+    codex_cache: CodexModelCache | None = None,
+    local_models: tuple[str, ...] = (),
+    omp_models: tuple[str, ...] = (),
+) -> SelectorResponse:
+    """Build the model selection keyboard for a provider."""
+    if provider in ("claude", "grok", "omp"):
+        if provider == "claude":
+            buttons = [
+                Button(text=m.upper(), callback_data=f"ms:m:{m}") for m in CLAUDE_MODELS_ORDERED
+            ]
+            prompt = t("model.select_claude")
+        elif provider == "omp":
+            buttons = [Button(text=m, callback_data=f"ms:m:{m}") for m in omp_models]
+            prompt = t("model.select_omp")
+        else:
+            buttons = [Button(text=m, callback_data=f"ms:m:{m}") for m in get_grok_models_ordered()]
+            prompt = t("model.select_grok")
+        keyboard = ButtonGrid(
+            rows=[
+                *_rows_of(buttons),
+                [Button(text=t("model.btn_back"), callback_data="ms:b:root")],
+            ]
+        )
+        return SelectorResponse(text=f"{header}\n\n{prompt}", buttons=keyboard)
+
+    if provider == "gemini":
+        gemini_models = _gemini_models_for_selector()
+        if not gemini_models:
+            keyboard = ButtonGrid(
+                rows=[
+                    [Button(text=t("model.btn_back"), callback_data="ms:b:root")],
+                ]
+            )
+            return SelectorResponse(
+                text=f"{header}\n\n{t('model.no_gemini')}",
+                buttons=keyboard,
+            )
+
+        gemini_rows = _chunk_buttons(gemini_models)
+        gemini_rows.append([Button(text=t("model.btn_back"), callback_data="ms:b:root")])
+        keyboard = ButtonGrid(rows=gemini_rows)
+        return SelectorResponse(text=f"{header}\n\n{t('model.select_gemini')}", buttons=keyboard)
+
+    if provider == "antigravity":
+        antigravity_rows = [
+            [Button(text=name, callback_data=f"ms:a:{index}:{_model_fingerprint(name)}")]
+            for index, name in enumerate(_antigravity_models_for_selector())
+        ]
+        antigravity_rows.append([Button(text=t("model.btn_back"), callback_data="ms:b:root")])
+        keyboard = ButtonGrid(rows=antigravity_rows)
+        return SelectorResponse(
+            text=f"{header}\n\n{t('model.select_antigravity')}", buttons=keyboard
+        )
+
+    if provider == "opencode":
+        return _build_opencode_step(header)
+
+    return _build_codex_step(header, codex_cache, local_models)
+
+
+def _build_opencode_step(header: str) -> SelectorResponse:
+    """Build the model selection keyboard for opencode.
+
+    Shows the user's default opencode model first (labeled), then recently
+    used models, then the rest of the discovered list — deduplicated and
+    capped so the keyboard stays manageable.
+    """
+    ordered = _opencode_selector_models()
+    if not ordered:
+        keyboard = ButtonGrid(
+            rows=[
+                [Button(text=t("model.btn_back"), callback_data="ms:b:root")],
+            ]
+        )
+        return SelectorResponse(
+            text=f"{header}\n\n{t('model.no_opencode')}",
+            buttons=keyboard,
+        )
+    default_model = get_opencode_default_model()
+    model_names = [model_id.split("/", 1)[-1] for model_id in ordered]
+    duplicate_names = {name for name in model_names if model_names.count(name) > 1}
+
+    def _label(model_id: str) -> str:
+        provider, separator, model_name = model_id.partition("/")
+        label = shorten_opencode_model_id(model_id) if separator else model_id
+        if model_name in duplicate_names:
+            label = f"{provider}: {model_name}" if separator else label
+        if model_id == default_model:
+            label = f"* {label}"
+        return label if len(label) <= 64 else f"{label[:63]}…"
+
+    opencode_buttons = [
+        Button(
+            text=_label(model_id),
+            callback_data=f"ms:o:{index}:{_model_fingerprint(model_id)}",
+        )
+        for index, model_id in enumerate(ordered)
+    ]
+    opencode_rows = _rows_of(opencode_buttons)
+    opencode_rows.append([Button(text=t("model.btn_back"), callback_data="ms:b:root")])
+    keyboard = ButtonGrid(rows=opencode_rows)
+    return SelectorResponse(text=f"{header}\n\n{t('model.select_opencode')}", buttons=keyboard)
+
+
+_OPENCODE_SELECTOR_CAP = 20
+
+
+def _model_fingerprint(model_id: str) -> str:
+    """Return a compact token that prevents stale index callbacks selecting another model."""
+    return hashlib.sha256(model_id.encode()).hexdigest()[:8]
+
+
+def _opencode_selector_models() -> list[str]:
+    """Order selector models: default, then recent, then discovered, deduped."""
+    default_model = get_opencode_default_model()
+    recent = get_opencode_recent_models()
+    discovered = list(get_opencode_models_ordered())
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for model_id in (default_model, *recent, *discovered):
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        ordered.append(model_id)
+        if len(ordered) >= _OPENCODE_SELECTOR_CAP:
+            break
+    return ordered
+
+
+def _build_codex_step(
+    header: str, codex_cache: CodexModelCache | None, local_models: tuple[str, ...]
+) -> SelectorResponse:
+    """Build the model selection keyboard for Codex from the live cache."""
+    # Use cache instead of live discovery
+    codex_models = codex_cache.models if codex_cache else []
+    if not codex_models and not local_models:
+        keyboard = ButtonGrid(
+            rows=[
+                [Button(text=t("model.btn_back"), callback_data="ms:b:root")],
+            ]
+        )
+        return SelectorResponse(text=f"{header}\n\n{t('model.no_codex')}", buttons=keyboard)
+
+    rows: list[list[Button]] = [
+        [Button(text=alias, callback_data=f"ms:m:{alias}")] for alias in local_models
+    ]
+    rows.extend([Button(text=m.display_name, callback_data=f"ms:m:{m.id}")] for m in codex_models)
+    rows.append([Button(text=t("model.btn_back"), callback_data="ms:b:root")])
+
+    keyboard = ButtonGrid(rows=rows)
+    return SelectorResponse(text=f"{header}\n\n{t('model.select_codex')}", buttons=keyboard)
+
+
 async def _handle_model_selected(
     orch: Orchestrator,
     key: SessionKey,
@@ -1040,6 +1279,8 @@ async def _handle_model_selected(
     Codex and Claude show a reasoning sub-selector; other providers switch
     directly.
     """
+    if model_id.startswith("local-") and model_id not in orch.config.codex_local_models:
+        return SelectorResponse(text=t("model.unknown_action"))
     provider = orch.models.provider_for(model_id)
 
     if provider in ("gemini", "antigravity"):
@@ -1118,12 +1359,10 @@ async def _handle_effort_selected(
             effort = "medium"
         await orch._sessions.resolve_session(key, model=model, reasoning_effort=effort)
         _kill_interactive_repl(orch, key)
-        orch._model_browser.pop(key, None)
         return SelectorResponse(text=t("model.effort_updated", effort=effort))
 
     if _validate_reasoning_effort(orch, session.model, effort) is not None:
         effort = "medium"
-    orch._model_browser.pop(key, None)
     await orch._sessions.sync_session_target(session, reasoning_effort=effort)
     _kill_interactive_repl(orch, key)
     return SelectorResponse(text=t("model.effort_updated", effort=effort))
