@@ -85,8 +85,8 @@ from ductor_bot.messenger.telegram.middleware import (
     SequentialMiddleware,
 )
 from ductor_bot.messenger.telegram.permissions import can_maintain, is_maintenance_command
-from ductor_bot.messenger.telegram.polling import TelegramSession
 from ductor_bot.messenger.telegram.poll_message import poll_to_text
+from ductor_bot.messenger.telegram.polling import TelegramSession
 from ductor_bot.messenger.telegram.rich_message import rich_message_to_text
 from ductor_bot.messenger.telegram.sender import SendRichOpts, send_rich
 from ductor_bot.messenger.telegram.sender import (
@@ -1212,7 +1212,9 @@ class TelegramBot:
 
     # -- Callbacks -------------------------------------------------------------
 
-    async def _on_callback_query(self, callback: CallbackQuery) -> None:
+    async def _on_callback_query(  # noqa: C901, PLR0911
+        self, callback: CallbackQuery
+    ) -> None:
         """Handle inline keyboard button presses.
 
         Welcome quick-start (``w:`` prefix), model selector (``ms:`` prefix),
@@ -1251,6 +1253,10 @@ class TelegramBot:
                 await self._handle_upgrade_callback(
                     chat_id, msg.message_id, data, thread_id=thread_id
                 )
+            return
+        if data.startswith("cli:") and not can_maintain(
+            self._config, self._agent_name, msg, callback.from_user
+        ):
             return
         if is_maintenance_command(data) or await handle_menu_callback(
             self, msg, data, actor=callback.from_user
@@ -1482,7 +1488,7 @@ class TelegramBot:
         except Exception:
             logger.debug("Failed to set seen reaction", exc_info=True)
 
-    async def _resolve_text(self, message: Message) -> str | None:
+    async def _resolve_text(self, message: Message) -> str | None:  # noqa: PLR0911
         """Extract processable text from *message* (plain text or media prompt)."""
         if should_drop_in_group(
             message,

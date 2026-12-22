@@ -52,6 +52,7 @@ class DockerConfig(BaseModel):
     mount_host_cache: bool = False
     mount_grok_home: bool = False
     mount_opencode_home: bool = False
+    mount_pi_home: bool = False
     mounts: list[str] = Field(default_factory=list)
     published_ports: list[str] = Field(default_factory=list)
     extras: list[str] = Field(default_factory=list)
@@ -885,7 +886,7 @@ class ModelRegistry:
         return self.provider_for(model)
 
     @staticmethod
-    def provider_for(model_id: str) -> str:
+    def provider_for(model_id: str) -> str:  # noqa: PLR0911
         """Return the provider for a model ID.
 
         Claude Code accepts both the short aliases in ``CLAUDE_MODELS`` and
